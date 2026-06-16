@@ -90,6 +90,31 @@ void main() {
       expect(fakeService.lastIsolateId, 'iso-1');
     });
 
+    test('hotReload re-resolves a stale main isolate id', () async {
+      // The engine can collect the original main isolate between connect
+      // and the first reload (devFS reset, external hot restart, longer-
+      // than-trivial idle). Without a refresh, reloadSources hits the
+      // cached id and returns `Sentinel kind: Collected` without ever
+      // applying the new sources. hotReload must re-resolve the live
+      // main isolate before issuing reloadSources.
+      final isolates = <IsolateRef>[
+        IsolateRef(id: 'iso-old', name: 'main', number: '1'),
+      ];
+      final fakeService = FakeVmService(isolates: isolates);
+      final client = VmServiceClient(connector: (_) async => fakeService);
+
+      await client.connect(Uri.parse('http://127.0.0.1:8181/'));
+      // Simulate the engine rotating the root isolate after connect.
+      isolates
+        ..clear()
+        ..add(IsolateRef(id: 'iso-new', name: 'main', number: '2'));
+
+      await client.hotReload('/tmp/out.dill');
+      expect(fakeService.lastIsolateId, 'iso-new',
+          reason: 'hotReload should call _refreshMainIsolate before '
+              'reloadSources, picking up iso-new and not the cached iso-old');
+    });
+
     test('hotReload returns false on RPCError', () async {
       final fakeService = FakeVmService(
         isolates: [IsolateRef(id: 'iso-1', name: 'main', number: '1')],

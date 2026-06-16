@@ -247,6 +247,15 @@ class VmServiceClient {
         // Fall back to local file URI if devFS upload fails (works for local VMs).
         final rootLibUri =
             devFSUri?.toString() ?? Uri.file(dillPath).toString();
+
+        // The cached _mainIsolateId may be stale: the engine can collect
+        // the original main isolate between connect and the first reload
+        // (e.g. devFS reset, external hot restart, prolonged idle).
+        // reloadSources against a collected isolate returns
+        // `Sentinel kind: Collected` without ever applying the new
+        // sources. Re-resolve the live main isolate before every reload.
+        await _refreshMainIsolate();
+
         final result = await _service!.reloadSources(
           _mainIsolateId!,
           rootLibUri: rootLibUri,

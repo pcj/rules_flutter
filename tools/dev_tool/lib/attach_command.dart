@@ -144,6 +144,7 @@ class AttachCommand {
     // (authoritative entrypoint + multi-root layout) from the build outputs.
     String? packageConfigPath;
     DevConfig? devConfig;
+    String? assetDirectory;
     try {
       final buildResult = await bazelBuild(target,
           workspace: workspace, compilationMode: 'dbg');
@@ -157,12 +158,30 @@ class AttachCommand {
         packageConfigPath = (devConfig?.devPackageConfig.isNotEmpty ?? false)
             ? devConfig!.devPackageConfig
             : discoverPackageConfig(flutterAppOutputs);
+        // Hot restart (engine `_flutter.runInView`) re-runs main() in a
+        // fresh isolate and must re-specify the asset bundle. Mirror
+        // run_command's wiring so capital-R restart works in attach too.
+        final found = flutterAppOutputs.firstWhere(
+          (f) => f.endsWith('flutter_assets'),
+          orElse: () => '',
+        );
+        if (found.isNotEmpty) assetDirectory = found;
       }
     } catch (e) {
       logger.fine({
         'message': 'build_for_config_failed',
         'text': 'Could not build target for package_config discovery: $e',
       });
+    }
+
+    // Propagate the asset directory to each connected session's VM client
+    // so hot restart can rebind the bundle. Without this, runInView gets
+    // `assetDirectory: ''` and the engine rejects with
+    // "Could not run configuration in engine".
+    if (assetDirectory != null) {
+      for (final s in sessions) {
+        s.vmClient?.assetDirectory = assetDirectory;
+      }
     }
 
     // Resolve toolchain and start frontend server.
@@ -188,6 +207,7 @@ class AttachCommand {
         'message': 'frontend_server_ready',
         'text': 'Frontend server ready.',
       });
+
     } catch (e) {
       stderr.writeln('Warning: Could not start frontend server: $e');
       stderr.writeln('Hot reload will not be available.');
@@ -217,6 +237,28 @@ class AttachCommand {
     // config. (Attach does not yet rebuild generated sources on change — that
     // lives in the `run` orchestrator path.)
     final entrypoint = devConfig?.appEntrypoint ?? '';
+
+    // Seed the frontend server's incremental state with an initial
+    // compile. The watcher (and the `r` keystroke handler in
+    // runInteractiveSession) both call frontendServer.recompile(), which
+    // calls FrontendCompiler.invalidate() — and that throws
+    // `LateInitializationError: '_generator' has not been initialized`
+    // if recompile is the first request the server sees. The
+    // frontend_server protocol requires `compile` before `recompile`;
+    // this primes it.
+    if (frontendServer != null && entrypoint.isNotEmpty) {
+      try {
+        final initial = await frontendServer.compile(entrypoint);
+        if (initial.success) {
+          frontendServer.accept();
+        } else {
+          stderr.writeln(
+              'Initial frontend_server compile failed: ${initial.diagnostics}');
+        }
+      } catch (e) {
+        stderr.writeln('Initial frontend_server compile threw: $e');
+      }
+    }
 
     if (frontendServer != null) {
       await runInteractiveSession(
