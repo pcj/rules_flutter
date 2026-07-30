@@ -27,7 +27,6 @@ of Native Assets today.
 
 load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("//flutter:providers.bzl", "FlutterInfo", "FlutterNativeAssetInfo")
-load("//flutter/private:constants.bzl", "IOS_MINIMUM_OS_VERSION", "MACOS_MINIMUM_OS_VERSION")
 load("//flutter/private:flutter_native_assets.bzl", "APPLE_TARGET_OSES", "apple_native_asset_framework_name")
 
 # Matches flutter_tools' `createInfoPlist`
@@ -61,22 +60,6 @@ _FRAMEWORK_INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 """
-
-# App Store Connect rejects an embedded framework whose Info.plist has no
-# MinimumOSVersion, and nothing in the build catches it — the bundle is
-# well-formed, installs and runs; only `altool --validate-app` objects:
-#
-#   Invalid MinimumOSVersion. Apps that only support 64-bit devices must
-#   specify a deployment target of 8.0 or later. MinimumOSVersion in
-#   'Whispurr.app/Frameworks/objective_c.framework' is ''.
-#
-# The value only has to be a floor the embedding app satisfies, so the
-# ruleset's per-platform minimum is the right default: a framework declaring
-# support for older systems than the app is fine, the reverse is not.
-_MINIMUM_OS_BY_TARGET_OS = {
-    "ios": IOS_MINIMUM_OS_VERSION,
-    "macos": MACOS_MINIMUM_OS_VERSION,
-}
 
 def _package_apple_framework(ctx, cc_dylib, bundle_filename):
     """Wrap `cc_dylib` in a `<Name>.framework`, the way flutter_tools does.
@@ -115,17 +98,46 @@ def _package_apple_framework(ctx, cc_dylib, bundle_filename):
         progress_message = "Packaging %s into %s.framework" % (bundle_filename, framework_name),
     )
 
-    info_plist = ctx.actions.declare_file("%s.framework/Info.plist" % framework_name)
+    # The Apple transition that compiles the dylib owns its effective
+    # deployment target. It can be higher than rules_flutter's default (for
+    # example an app at iOS 15.6), and App Store Connect error 90208 rejects a
+    # framework whose plist claims an older MinimumOSVersion than the Mach-O's
+    # LC_BUILD_VERSION.minos. Read the authoritative value from the packaged
+    # binary rather than trying to reconstruct the transition here.
+    minimum_os_placeholder = "__RULES_FLUTTER_MINIMUM_OS_VERSION__"
+    info_plist_template = ctx.actions.declare_file(
+        "%s.framework/_Info.plist.template" % framework_name,
+    )
     ctx.actions.write(
-        info_plist,
+        info_plist_template,
         _FRAMEWORK_INFO_PLIST.format(
             name = framework_name,
             bundle_id = ("io.flutter.flutter.native_assets.%s" % framework_name).replace("_", "-"),
-            minimum_os_version = _MINIMUM_OS_BY_TARGET_OS.get(
-                ctx.attr.target_os,
-                IOS_MINIMUM_OS_VERSION,
-            ),
+            minimum_os_version = minimum_os_placeholder,
         ),
+    )
+
+    info_plist = ctx.actions.declare_file("%s.framework/Info.plist" % framework_name)
+    ctx.actions.run_shell(
+        command = """
+set -e
+minimum_os="$(xcrun vtool -show-build "$1" | awk '$1 == "minos" { print $2; exit }')"
+if [ -z "$minimum_os" ]; then
+  echo "flutter_native_asset: could not read LC_BUILD_VERSION.minos from $1" >&2
+  exit 1
+fi
+sed "s/$3/$minimum_os/g" "$2" > "$4"
+""",
+        arguments = [
+            framework_binary.path,
+            info_plist_template.path,
+            minimum_os_placeholder,
+            info_plist.path,
+        ],
+        inputs = [framework_binary, info_plist_template],
+        outputs = [info_plist],
+        mnemonic = "FlutterNativeAssetInfoPlist",
+        progress_message = "Writing %s.framework Info.plist deployment target" % framework_name,
     )
 
     return depset([framework_binary, info_plist]), framework_name

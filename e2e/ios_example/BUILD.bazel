@@ -345,6 +345,22 @@ echo "$$listing" | grep -qx "Payload/app.app/Frameworks/asset_add.framework/asse
   echo "FAIL: native asset framework binary missing from the .ipa" >&2; exit 1; }
 echo "$$listing" | grep -qx "Payload/app.app/Frameworks/asset_add.framework/Info.plist" || {
   echo "FAIL: native asset framework Info.plist missing from the .ipa" >&2; exit 1; }
+
+# App Store Connect error 90208 rejects a framework when Info.plist's
+# MinimumOSVersion disagrees with the deployment target encoded in the binary.
+# The app transition raises this example from rules_flutter's default to 13.0,
+# so it specifically catches a framework plist that was stamped too early with
+# the ruleset default.
+unzip -p "$(location app.ipa)" \
+  "Payload/app.app/Frameworks/asset_add.framework/asset_add" > "$(@D)/asset_add"
+unzip -p "$(location app.ipa)" \
+  "Payload/app.app/Frameworks/asset_add.framework/Info.plist" > "$(@D)/asset_add.plist"
+binary_min=$$(xcrun vtool -show-build "$(@D)/asset_add" | awk '$$1 == "minos" { print $$2; exit }')
+plist_min=$$(plutil -extract MinimumOSVersion raw "$(@D)/asset_add.plist")
+test "$$plist_min" = "$$binary_min" || {
+  echo "FAIL: native asset minimum OS mismatch: plist=$$plist_min binary=$$binary_min" >&2
+  exit 1
+}
 echo "ok" > $@
 """,
     target_compatible_with = ["@platforms//os:macos"],
