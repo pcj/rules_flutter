@@ -294,11 +294,18 @@ def flutter_register_toolchains(name, **kwargs):
         for target_platform in targets:
             gen_snapshot_sha256 = ""
             gen_snapshot_label = ""
+            gen_snapshot_profile_label = ""
 
             if target_platform.startswith("ios"):
-                # iOS gen_snapshot is bundled in the iOS engine artifact.
+                # iOS gen_snapshot is bundled in the iOS engine artifact, one
+                # per mode. The mode is compiled into the binary — there is no
+                # flag — so a profile build must use the profile compiler or it
+                # emits a product snapshot that the profile engine aborts on.
                 gen_snapshot_label = "@{ios_engine}//:gen_snapshot_arm64".format(
                     ios_engine = name + "_ios_engine",
+                )
+                gen_snapshot_profile_label = "@{ios_engine}//:gen_snapshot_arm64".format(
+                    ios_engine = name + "_ios_engine_profile",
                 )
             else:
                 artifact_host = gen_snapshot_host_platform(host_platform)
@@ -314,6 +321,7 @@ def flutter_register_toolchains(name, **kwargs):
                 host_repo_name = name + "_" + host_platform,
                 gen_snapshot_sha256 = gen_snapshot_sha256,
                 gen_snapshot_label = gen_snapshot_label,
+                gen_snapshot_profile_label = gen_snapshot_profile_label,
             )
 
     # Linux sysroot repos (one per architecture, shared across hosts).
@@ -453,6 +461,25 @@ def flutter_register_toolchains(name, **kwargs):
         engine_revision = meta.engine_revision,
         mode = "debug",
         sha256 = checksums.get(ios_engine_debug_path, ""),
+    )
+
+    # Profile engine. Not a nicety: it is the *only* engine a physical iOS
+    # device can run under automation. Debug is JIT, and iOS 14+ permits JIT
+    # only while a debugger is attached — an installed debug build shows
+    # "debug mode Flutter apps can only be launched from Flutter tooling".
+    # Release is AOT but sets dart.vm.product, which trips apps' own
+    # kReleaseMode guards. Profile is AOT without product, so it runs
+    # unattended and still reads as non-release.
+    #
+    # Pairing a profile app snapshot with the debug engine produces exactly the
+    # JIT-prohibition screen even though the snapshot itself is correct, which
+    # is a confusing failure: the build succeeds and the .ipa is well-formed.
+    ios_engine_profile_path = ios_engine_artifact_path("profile")
+    flutter_ios_engine_repo(
+        name = name + "_ios_engine_profile",
+        engine_revision = meta.engine_revision,
+        mode = "profile",
+        sha256 = checksums.get(ios_engine_profile_path, ""),
     )
 
     # macOS engine alias repo — stable name that delegates to the host

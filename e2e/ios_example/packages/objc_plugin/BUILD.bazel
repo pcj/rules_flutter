@@ -1,0 +1,19 @@
+load("@rules_flutter//flutter:ios.bzl", "flutter_apple_plugin_library")
+
+# Mixed Swift + ObjC plugin whose `.m` uses `@import Flutter;`. Guards the
+# module-import path through flutter_apple_plugin_library's inner objc_library:
+# the engine xcframework slice's own module.modulemap has to reach the compile
+# action, which rules_apple's xcframework import does not do by default.
+#
+# There is no build_test here on purpose. The macro constrains iOS spokes to
+# `@platforms//os:ios`, so a host-configuration build_test would be skipped as
+# incompatible rather than run. Coverage comes from //:app_custom_runner, whose
+# ios_application transition supplies the iOS platform and whose link step is
+# what actually forces the `.m` files to be compiled.
+flutter_apple_plugin_library(
+    name = "objc_plugin_apple_ios",
+    srcs = glob(["ios/Classes/**"]),
+    module_name = "objc_plugin",
+    platform = "ios",
+    visibility = ["//:__pkg__"],
+)

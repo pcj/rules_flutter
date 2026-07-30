@@ -71,6 +71,29 @@ void main() {
       'Native dylib libadd.dylib exists',
       '$bundlePath/Contents/Frameworks/libadd.dylib',
     );
+
+    // A Native Assets `dynamic_loading_bundle` asset, which is a different
+    // pipeline from the legacy `native_deps` dylib above. On Apple platforms
+    // it must land as a *framework*, not a loose dylib: the engine `dlopen`s
+    // the manifest path verbatim, and a bare relative dylib name only ever
+    // hits dyld's system library fallback paths — never the app bundle. This
+    // has to agree with the `--native-assets` manifest entry
+    // (`asset_add.framework/asset_add`) or the app fails at startup with
+    // "Failed to load dynamic library".
+    check(
+      'Native asset framework binary exists',
+      '$bundlePath/Contents/Frameworks/asset_add.framework/asset_add',
+    );
+    check(
+      'Native asset framework Info.plist exists',
+      '$bundlePath/Contents/Frameworks/asset_add.framework/Info.plist',
+    );
+    checkCommand(
+      'Native asset framework install name is @rpath-qualified',
+      'otool',
+      ['-D', '$bundlePath/Contents/Frameworks/asset_add.framework/asset_add'],
+      (stdout) => stdout.contains('@rpath/asset_add.framework/asset_add'),
+    );
     check(
       'App.framework exists',
       '$bundlePath/Contents/Frameworks/App.framework',

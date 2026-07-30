@@ -13,7 +13,7 @@ This rule produces outputs that platform-specific wrappers consume:
 
 load("@rules_dart//dart:utils.bzl", "COPY_TO_DIRECTORY_TOOLCHAINS")
 load("//flutter:providers.bzl", "FlutterApplicationInfo", "FlutterInfo")
-load("//flutter/private:common.bzl", "FLUTTER_APPLICATION_ATTRS", "PLATFORM_CONSTRAINT_ATTRS", "collect_native_libs", "detect_target_platform", "flutter_build_assets", "flutter_compile_kernel", "flutter_compile_shaders", "host_target_arch")
+load("//flutter/private:common.bzl", "FLUTTER_APPLICATION_ATTRS", "PLATFORM_CONSTRAINT_ATTRS", "collect_native_libs", "detect_target_platform", "flutter_build_assets", "flutter_compile_kernel", "flutter_compile_shaders", "flutter_target_is_aot", "host_target_arch")
 load("//flutter/private:flutter_aot_compile.bzl", "flutter_aot_elf_action", "flutter_aot_macho_action")
 load("//flutter/private:flutter_library.bzl", "dedup_plugins")
 load("//flutter/private:flutter_native_assets.bzl", "collect_bundled_code_asset_files", "write_native_assets_manifest")
@@ -24,7 +24,11 @@ def _flutter_application_impl(ctx):
 
     bazel_mode = ctx.var["COMPILATION_MODE"]
     is_profile = ctx.attr.profile
-    is_debug = bazel_mode == "dbg" and not is_profile
+
+    # Single source of truth for the debug/AOT split — `profile = True` is AOT
+    # regardless of `-c`, and the kernel compile below must agree with it or
+    # gen_snapshot is handed a JIT kernel.
+    is_debug = not flutter_target_is_aot(ctx)
     strip = bazel_mode == "opt" and not is_profile
 
     # Guard: AOT cross-compilation between desktop OSes is not supported.
@@ -100,10 +104,17 @@ def _flutter_application_impl(ctx):
     debug_info_output = None
     if not is_debug:
         # Collect gen_snapshot extra flags from user attrs.
+        # Profile mode adds no gen_snapshot flags of its own. It used to pass
+        # `--no-causal-async-stacks`, mirroring an old flutter_tools; the Dart
+        # VM has since removed the flag outright, and gen_snapshot rejects
+        # unknown VM flags rather than ignoring them:
+        #
+        #   Setting VM flags failed: Unrecognized flags: causal_async_stacks
+        #
+        # No Flutter release still ships a VM that accepts it, so this is a
+        # deletion rather than a version gate.
         extra_flags = list(ctx.attr.extra_gen_snapshot_options)
         extra_outputs = []
-        if is_profile:
-            extra_flags.append("--no-causal-async-stacks")
         if ctx.attr.obfuscate:
             extra_flags.append("--obfuscate")
         if ctx.attr.split_debug_info:
@@ -111,12 +122,25 @@ def _flutter_application_impl(ctx):
             extra_flags.extend(["--dwarf-stack-traces", "--resolve-dwarf-paths", "--save-debugging-info=" + debug_info_output.path])
             extra_outputs.append(debug_info_output)
 
+        # Flutter ships one gen_snapshot per build mode and the VM mode is
+        # compiled into the binary — there is no flag to switch it. A release
+        # gen_snapshot therefore always emits a *product* snapshot, which the
+        # profile engine refuses to load: the app aborts during engine startup
+        # (SIGABRT, "Transaction failed. Scene destroyed ... scene update
+        # failed") from a clean build and a well-formed bundle.
+        #
+        # Falls back to the release compiler when the platform publishes no
+        # separate profile one, so this cannot make a working platform worse.
+        aot_gen_snapshot = flutter_sdk_info.gen_snapshot
+        if is_profile and getattr(flutter_sdk_info, "gen_snapshot_profile", None):
+            aot_gen_snapshot = flutter_sdk_info.gen_snapshot_profile
+
         # Step 2: AOT compile — choose format based on target platform.
         if is_ios or is_macos:
             aot_output = ctx.actions.declare_file(ctx.label.name + ".dylib")
             flutter_aot_macho_action(
                 ctx = ctx,
-                gen_snapshot = flutter_sdk_info.gen_snapshot,
+                gen_snapshot = aot_gen_snapshot,
                 flutter_sdk_files = flutter_sdk_info.tool_files,
                 kernel_dill = kernel_dill,
                 output = aot_output,
@@ -129,7 +153,7 @@ def _flutter_application_impl(ctx):
             aot_output = ctx.actions.declare_file(ctx.label.name + ".so")
             flutter_aot_elf_action(
                 ctx = ctx,
-                gen_snapshot = flutter_sdk_info.gen_snapshot,
+                gen_snapshot = aot_gen_snapshot,
                 flutter_sdk_files = flutter_sdk_info.tool_files,
                 kernel_dill = kernel_dill,
                 output = aot_output,

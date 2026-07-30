@@ -8,6 +8,11 @@ FlutterSdkInfo = provider(
         "dart": "File: The `dart` executable from the Flutter-bundled Dart SDK.",
         "dartaotruntime": "File: The `dartaotruntime` executable for running AOT snapshots.",
         "gen_snapshot": "File: The `gen_snapshot` AOT compiler binary.",
+        "gen_snapshot_profile": "File or None: profile-mode `gen_snapshot`. " +
+                                "The VM mode is compiled into the binary, so a " +
+                                "release gen_snapshot cannot emit a profile " +
+                                "snapshot. None when the platform ships no " +
+                                "separate profile compiler.",
         "flutter_tester": "File or None: The `flutter_tester` binary — a headless Flutter engine " +
                           "used to run widget tests (`flutter_test` rule). None if the host SDK " +
                           "doesn't include it (e.g. cross-compilation targets).",

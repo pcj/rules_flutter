@@ -1,0 +1,39 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_flutter//flutter:macos.bzl", "flutter_apple_plugin_library")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+# Direction B: Swift uses ObjC types, no bridging header. The mainstream shape
+# for pigeon-generated plugins (camera_avfoundation, video_player_avfoundation).
+flutter_apple_plugin_library(
+    name = "swift_objc_plugin_apple_macos",
+    srcs = glob(["macos/Classes/**"]),
+    module_name = "swift_objc_plugin",
+    platform = "macos",
+    visibility = ["//visibility:public"],
+)
+
+# Stands in for the generated plugin registrant, which emits `import <package>`
+# followed by `<pluginClass>.register(with:)`. Pins that a consumer of the
+# public module sees *both* halves — the Swift class and, via the re-export,
+# the ObjC types — the way a CocoaPods mixed-language target would.
+swift_library(
+    name = "swift_objc_registrant_probe",
+    srcs = ["registrant_probe.swift"],
+    module_name = "SwiftObjcRegistrantProbe",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":swift_objc_plugin_apple_macos"],
+)
+
+# The inner objc_library is listed explicitly: building the swift_library only
+# needs the ObjC module map + headers, so the `.m` files are not compiled until
+# something links the archive.
+build_test(
+    name = "swift_objc_plugin_macos_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [
+        ":_swift_objc_plugin_apple_macos__objc",
+        ":swift_objc_plugin_apple_macos",
+        ":swift_objc_registrant_probe",
+    ],
+)

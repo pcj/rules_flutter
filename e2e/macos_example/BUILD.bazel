@@ -1,10 +1,12 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load(":dbg_transition.bzl", "built_in_dbg")
 load("@rules_apple//apple:macos.bzl", "macos_application")
 load("@rules_apple//apple:versioning.bzl", "apple_bundle_version")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_dart//dart:defs.bzl", "dart_test")
-load("@rules_flutter//flutter:defs.bzl", "flutter_application")
+load("@rules_flutter//flutter:defs.bzl", "flutter_application", "flutter_plugin")
+load("@rules_flutter//flutter:native_assets.bzl", "flutter_native_asset")
 load(
     "@rules_flutter//flutter:macos.bzl",
     "MACOS_MINIMUM_OS_VERSION",
@@ -37,11 +39,47 @@ cc_shared_library(
     deps = [":add_cc"],
 )
 
+# The Native Assets path, as opposed to the legacy `native_deps` path that
+# `:add` above exercises. This is the shape a pub package like `objective_c`
+# ships: a dylib the Dart runtime `dlopen`s by the basename recorded in the
+# `--native-assets` manifest, which only resolves if the dylib is actually
+# placed in the bundle's `Frameworks/` slot.
+cc_shared_library(
+    name = "_asset_add_dylib",
+    # Distinct from bundle_filename: flutter_native_asset symlinks this into
+    # its own package under that name, and matching names collide.
+    shared_lib_name = "_asset_add_internal.dylib",
+    user_link_flags = ["-Wl,-install_name,@rpath/asset_add.dylib"],
+    deps = [":add_cc"],
+)
+
+flutter_native_asset(
+    name = "asset_add_macos",
+    asset_id = "package:macos_example/asset_add.dylib",
+    bundle_filename = "asset_add.dylib",
+    library = ":_asset_add_dylib",
+    link_mode = "dynamic_loading_bundle",
+    target_os = "macos",
+)
+
+# flutter_application(deps) is typed on DartInfo, so a flutter_native_asset
+# cannot be listed there directly — it reaches the app through a flutter_plugin
+# the way a pub package's generated spoke does. `platforms = []` keeps this a
+# pure container whose only job is to surface FlutterInfo.native_assets.
+flutter_plugin(
+    name = "asset_add_glue",
+    package_name = "macos_example_asset_add",
+    srcs = [],
+    native_assets = [":asset_add_macos"],
+    platforms = [],
+)
+
 flutter_application(
     name = "app_flutter",
     package_name = "macos_example",
     main = "lib/main.dart",
     deps = [
+        ":asset_add_glue",
         "//packages/add_plugin",
         "@deps//:flutter",
         "@rules_flutter//flutter:material_icons",
@@ -51,6 +89,49 @@ flutter_application(
 # =============================================================================
 # Shared macOS targets (used by approaches 2 & 3)
 # =============================================================================
+
+# Profile mode is AOT regardless of -c, so this exercises gen_snapshot on every
+# build. It is not a niche mode: profile is the only one that works for
+# automated E2E on a physical iPhone — debug needs the VM to JIT, which iOS 14+
+# only permits under a debugger, and release trips apps' own kReleaseMode
+# automation guards. flutter_application appends `dart.vm.profile=true` rather
+# than `dart.vm.product=true`, so kReleaseMode stays false.
+flutter_application(
+    name = "app_flutter_profile",
+    package_name = "macos_example",
+    main = "lib/main.dart",
+    profile = True,
+    deps = [
+        ":asset_add_glue",
+        "//packages/add_plugin",
+        "@deps//:flutter",
+        "@rules_flutter//flutter:material_icons",
+    ],
+)
+
+build_test(
+    name = "macos_profile_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_flutter_profile"],
+)
+
+# The same app under `-c dbg`, which is a genuinely different code path and the
+# one that breaks: `profile = True` is AOT regardless of `-c`, so any predicate
+# deriving the debug/AOT split from COMPILATION_MODE alone disagrees with it.
+# At the default `fastbuild` the two agree by accident, so the test above
+# passes while a real `-c dbg` lab build fails in gen_snapshot with
+# "Missing table selector metadata!". Transitioned rather than left to a
+# `--config`, so a plain `bazel test //...` covers it.
+built_in_dbg(
+    name = "app_flutter_profile_dbg",
+    target = [":app_flutter_profile"],
+)
+
+build_test(
+    name = "macos_profile_dbg_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":app_flutter_profile_dbg"],
+)
 
 flutter_macos_framework_gen(
     name = "app_framework",

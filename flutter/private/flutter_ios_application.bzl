@@ -284,3 +284,80 @@ flutter_ios_privacy_manifests = rule(
     },
     doc = "Extracts plugin `PrivacyInfo.xcprivacy` files for iOS bundling via additional_contents.",
 )
+
+# -- flutter_ios_vm_service_plist (Dart VM service mDNS keys) -----------------
+
+# `_dartVmService._tcp` must be advertised for `flutter attach` / hot reload to
+# find the device's VM service over mDNS, and on iOS 14+ any local-network use
+# also needs `NSLocalNetworkUsageDescription` or the system denies it.
+#
+# These used to ship as a supplementary plist appended to `ios_application.
+# infoplists`. rules_apple's plisttool *merges* plists and hard-errors on a key
+# present in two of them with different values, so any app declaring either key
+# for its own reasons could not build at all — and had no way out, since
+# `info_plist` only replaces the base:
+#
+#   found key "NSLocalNetworkUsageDescription" in two plists with different
+#   values: "Allow Flutter tools to find and connect to the Dart VM service."
+#   != "Whispurr uses local networking to sync directly with your paired
+#   devices on the same network."
+#
+# `NSLocalNetworkUsageDescription` is a user-facing App Store permission string
+# and an app doing its own peer-to-peer networking legitimately owns the
+# wording; `NSBonjourServices` is a list an app may already populate with its
+# own service types. Neither is expressible as "merge with what's there" in a
+# second plist, so this edits the app's plist the way flutter_tools'
+# `xcode_backend.dart` does: union the service type into whatever array exists,
+# and add the description only when the app has not written one.
+_VM_SERVICE_BONJOUR_TYPE = "_dartVmService._tcp"
+
+_VM_SERVICE_USAGE_DESCRIPTION = "Allow Flutter tools to find and connect to the Dart VM service."
+
+# PlistBuddy exits non-zero when a key is missing, which is how each block
+# tests for presence. `Add :NSBonjourServices array` is allowed to fail for the
+# same reason — it means the app already declared the array, and the following
+# `Print` decides whether our service type still needs appending.
+_VM_SERVICE_PLIST_COMMAND = """
+set -e
+cp "$1" "$2"
+chmod +w "$2"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$2" >/dev/null 2>&1 || true
+if ! /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" "$2" 2>/dev/null | grep -qF "$3"; then
+  /usr/libexec/PlistBuddy -c "Add :NSBonjourServices: string $3" "$2" >/dev/null
+fi
+if ! /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$2" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $4" "$2" >/dev/null
+fi
+"""
+
+def _flutter_ios_vm_service_plist_impl(ctx):
+    info_plist = ctx.file.info_plist
+    out = ctx.actions.declare_file("%s_Info.plist" % ctx.label.name)
+
+    ctx.actions.run_shell(
+        command = _VM_SERVICE_PLIST_COMMAND,
+        arguments = [
+            info_plist.path,
+            out.path,
+            _VM_SERVICE_BONJOUR_TYPE,
+            _VM_SERVICE_USAGE_DESCRIPTION,
+        ],
+        inputs = [info_plist],
+        outputs = [out],
+        mnemonic = "FlutterVmServicePlist",
+        progress_message = "Adding Dart VM service mDNS keys to %s" % info_plist.short_path,
+    )
+
+    return [DefaultInfo(files = depset([out]))]
+
+flutter_ios_vm_service_plist = rule(
+    implementation = _flutter_ios_vm_service_plist_impl,
+    attrs = {
+        "info_plist": attr.label(
+            doc = "The app's Info.plist to add the Dart VM service mDNS keys to.",
+            mandatory = True,
+            allow_single_file = True,
+        ),
+    },
+    doc = "Adds the Dart VM service mDNS keys to an app's Info.plist without clobbering the app's own values.",
+)

@@ -1,0 +1,27 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_flutter//flutter:macos.bzl", "flutter_apple_plugin_library")
+
+# Mixed Swift + ObjC plugin whose `.m` uses `@import FlutterMacOS;`. Guards the
+# module-import path through flutter_apple_plugin_library's inner objc_library:
+# the engine framework's own module.modulemap has to reach the compile action,
+# which rules_apple's framework import deliberately does not do by default.
+flutter_apple_plugin_library(
+    name = "objc_plugin_apple_macos",
+    srcs = glob(["macos/Classes/**"]),
+    module_name = "objc_plugin",
+    platform = "macos",
+    visibility = ["//visibility:public"],
+)
+
+# The inner objc_library is listed explicitly: building the swift_library only
+# needs the ObjC module map + headers, so the `.m` files are not compiled until
+# something *links* the archive. Without this label the `@import` regression
+# passes the build test and only surfaces when an app bundle is assembled.
+build_test(
+    name = "objc_plugin_macos_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [
+        ":_objc_plugin_apple_macos__objc",
+        ":objc_plugin_apple_macos",
+    ],
+)

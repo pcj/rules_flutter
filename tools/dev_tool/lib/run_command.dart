@@ -69,6 +69,15 @@ class RunCommand {
     ..addFlag('profile',
         defaultsTo: false,
         help: 'Run in profile mode (AOT, unstripped, profiling enabled).')
+    ..addMultiOption('app-env',
+        help: 'Environment variable to set on the launched app process, as '
+            'KEY=VALUE. Repeat for multiple. Read from Dart with '
+            'Platform.environment.\n'
+            'Unlike --dart-define, this is a launch-time value, not a Bazel '
+            'build input: a per-run secret or fixture path set here does not '
+            'invalidate the app build or land in the action cache.\n'
+            'Supported on macos, linux, windows, ios-simulator, and ios. '
+            'Values may contain "=" — only the first one splits.')
     ..addOption('route', help: 'Initial route to push on app start.')
     ..addFlag('trace-startup',
         defaultsTo: false,
@@ -114,6 +123,15 @@ class RunCommand {
     final devToolsEnabled = _results['devtools'] as bool;
     final verbose = _results['verbose'] as bool;
     final httpChannelEnabled = _results['http-control-channel'] as bool;
+
+    // Parse --app-env before anything expensive happens: a malformed pair
+    // should cost a syntax error, not a full Bazel build.
+    final Map<String, String> appEnv;
+    try {
+      appEnv = parseAppEnv(_results['app-env'] as List<String>);
+    } on FormatException catch (e) {
+      throw DevToolException(e.message);
+    }
 
     // Resolve the workspace root once. Every callsite below (web module
     // server setup, native frontend server startup, profile/normal
@@ -395,6 +413,21 @@ class RunCommand {
       'devices': devices.map((d) => d.name).toList(),
     });
 
+    // Validate: --app-env must be deliverable on every resolved device.
+    // Pre-flighting here (rather than only inside Device.launch) means the
+    // failure lands before the build instead of after it.
+    if (appEnv.isNotEmpty) {
+      for (final device in devices) {
+        if (!device.supportsAppEnv) {
+          throw DevToolException(
+            '--app-env is not supported on ${device.name} '
+            '(requested: ${appEnv.keys.toList()..sort()}). '
+            'Supported devices: macos, linux, windows, ios-simulator, ios.',
+          );
+        }
+      }
+    }
+
     // Validate: all devices must agree on platform build args.
     final distinctBuildArgs = devices.map((d) => d.buildArgs.join(' ')).toSet();
     if (distinctBuildArgs.length > 1) {
@@ -659,7 +692,7 @@ class RunCommand {
         'device': device.name,
       });
 
-      final appInstance = await device.launch(appFile);
+      final appInstance = await device.launch(appFile, appEnv: appEnv);
 
       // Connect to VM service (native devices only; web has no VM service).
       VmServiceClient? vmClient;

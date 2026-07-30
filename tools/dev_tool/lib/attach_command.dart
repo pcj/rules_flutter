@@ -286,7 +286,8 @@ class _AttachedPseudoDevice extends Device {
   String get name => _name;
 
   @override
-  Future<AppInstance> launch(String appPath) =>
+  Future<AppInstance> launch(String appPath,
+          {Map<String, String> appEnv = const {}}) =>
       throw UnsupportedError('Attach mode does not launch apps');
 
   @override

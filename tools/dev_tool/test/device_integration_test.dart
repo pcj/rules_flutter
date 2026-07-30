@@ -16,7 +16,7 @@ void main() {
       // startProcess that returns a fake.
       final fakeChrome = FakeProcess();
       final device = WebDevice(
-        startProcess: (exe, args) async => fakeChrome,
+        startProcess: (exe, args, {environment}) async => fakeChrome,
       );
 
       // WebDevice.launch needs a real directory with an index.html.
@@ -51,7 +51,7 @@ void main() {
       final device = AndroidDevice(
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           // adb forward returns the host port.
           if ((args as List).contains('forward')) {
@@ -59,7 +59,7 @@ void main() {
           }
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeLogcat;
         },
@@ -97,8 +97,8 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
-        startProcess: (exe, args) async => fakeLog,
+        runProcess: (exe, args, {environment}) async => ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args, {environment}) async => fakeLog,
       );
 
       var stopCompleted = false;

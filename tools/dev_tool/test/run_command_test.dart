@@ -1,4 +1,5 @@
 
+import 'package:flutter_bazel_dev_tool/device.dart';
 import 'package:flutter_bazel_dev_tool/run_command.dart';
 import 'package:test/test.dart';
 
@@ -76,6 +77,24 @@ void main() {
     test('accepts --watch explicitly', () {
       final results = RunCommand.parser.parse(['-t', '//:app', '--watch']);
       expect(results['watch'], isTrue);
+    });
+
+    test('defaults --app-env to empty list', () {
+      final results = RunCommand.parser.parse(['-t', '//:app']);
+      expect(results['app-env'], isEmpty);
+    });
+
+    test('accepts repeated --app-env flags', () {
+      final results = RunCommand.parser.parse([
+        '-t', '//:app',
+        '--app-env', 'TOKEN=abc==',
+        '--app-env', 'MODE=e2e',
+      ]);
+      expect(results['app-env'], ['TOKEN=abc==', 'MODE=e2e']);
+      // The parser keeps raw strings; parseAppEnv owns the KEY=VALUE split so
+      // a value containing '=' survives intact.
+      expect(parseAppEnv(results['app-env'] as List<String>),
+          {'TOKEN': 'abc==', 'MODE': 'e2e'});
     });
 
     test('defaults --http-control-channel to true', () {

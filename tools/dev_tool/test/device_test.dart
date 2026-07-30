@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_bazel_dev_tool/device.dart';
@@ -172,11 +173,11 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeLog;
         },
@@ -210,13 +211,13 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           if ((args as List).contains('install')) {
             return ProcessResult(0, 1, '', 'INSTALL_FAILED');
           }
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => FakeProcess(),
+        startProcess: (exe, args, {environment}) async => FakeProcess(),
       );
 
       expect(() => device.launch('/path/to/MyApp.app'), throwsStateError);
@@ -229,11 +230,11 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => fakeLog,
+        startProcess: (exe, args, {environment}) async => fakeLog,
       );
 
       final instance = AppInstance(process: fakeLog);
@@ -251,7 +252,7 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           if (exe == 'unzip') {
             // Simulate unzip by creating Payload/app.app directory.
@@ -261,7 +262,7 @@ void main() {
           }
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeLog;
         },
@@ -290,8 +291,8 @@ void main() {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
-        startProcess: (exe, args) async => fakeLog,
+        runProcess: (exe, args, {environment}) async => ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args, {environment}) async => fakeLog,
       );
 
       Future.delayed(Duration(milliseconds: 20), () {
@@ -330,11 +331,11 @@ void main() {
         deviceId: 'emulator-5554',
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeLogcat;
         },
@@ -367,11 +368,11 @@ void main() {
         packageName: 'com.example.app',
         activityName: '.FlutterActivity',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => fakeLogcat,
+        startProcess: (exe, args, {environment}) async => fakeLogcat,
       );
 
       Future.delayed(Duration(milliseconds: 10), () {
@@ -396,11 +397,11 @@ void main() {
       final device = AndroidDevice(
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => fakeLogcat,
+        startProcess: (exe, args, {environment}) async => fakeLogcat,
       );
 
       Future.delayed(Duration(milliseconds: 10), () {
@@ -418,10 +419,10 @@ void main() {
       final device = AndroidDevice(
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           return ProcessResult(0, 1, '', 'INSTALL_FAILED');
         },
-        startProcess: (exe, args) async => FakeProcess(),
+        startProcess: (exe, args, {environment}) async => FakeProcess(),
       );
 
       expect(
@@ -436,8 +437,8 @@ void main() {
       final device = AndroidDevice(
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
-        startProcess: (exe, args) async => fakeLogcat,
+        runProcess: (exe, args, {environment}) async => ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args, {environment}) async => fakeLogcat,
       );
 
       Future.delayed(Duration(milliseconds: 20), () {
@@ -458,11 +459,11 @@ void main() {
       final device = AndroidDevice(
         packageName: 'com.example.app',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => fakeLogcat,
+        startProcess: (exe, args, {environment}) async => fakeLogcat,
       );
 
       final instance = AppInstance(process: fakeLogcat);
@@ -481,7 +482,7 @@ void main() {
       final fakeAppProcess = FakeProcess();
 
       final device = MacOSDevice(
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           if (exe == 'unzip') {
             // Simulate unzip by creating an .app directory.
@@ -492,7 +493,7 @@ void main() {
           }
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeAppProcess;
         },
@@ -522,7 +523,7 @@ void main() {
       final fakeAppProcess = FakeProcess();
 
       final device = MacOSDevice(
-        startProcess: (exe, args) async {
+        startProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return fakeAppProcess;
         },
@@ -571,7 +572,7 @@ void main() {
       final calls = <(String, List<String>)>[];
 
       final device = LinuxDevice(
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
@@ -621,7 +622,7 @@ void main() {
       final device = AndroidDevice(
         deviceId: 'emulator-5554',
         adbPath: 'adb',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
@@ -641,7 +642,7 @@ void main() {
 
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           calls.add((exe, args));
           return ProcessResult(0, 0, '', '');
         },
@@ -659,7 +660,7 @@ void main() {
     test('throws on simctl screenshot failure', () async {
       final device = IOSSimulatorDevice(
         udid: 'TEST-UDID',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           if ((args as List).contains('screenshot')) {
             return ProcessResult(0, 1, '', 'SCREENSHOT_FAILED');
           }
@@ -701,13 +702,13 @@ void main() {
       final device = IOSDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           if ((args as List).contains('install')) {
             return ProcessResult(0, 1, '', 'INSTALL_FAILED');
           }
           return ProcessResult(0, 0, '', '');
         },
-        startProcess: (exe, args) async => FakeProcess(),
+        startProcess: (exe, args, {environment}) async => FakeProcess(),
       );
 
       expect(() => device.launch('/path/to/MyApp.app'), throwsStateError);
@@ -719,8 +720,8 @@ void main() {
       final device = IOSDevice(
         udid: 'TEST-UDID',
         bundleId: 'com.example.test',
-        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
-        startProcess: (exe, args) async => fakeDevicectl,
+        runProcess: (exe, args, {environment}) async => ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args, {environment}) async => fakeDevicectl,
       );
 
       final instance = AppInstance(process: fakeDevicectl);
@@ -736,7 +737,7 @@ void main() {
     test('throws when not running in Bazel runfiles', () async {
       final device = IOSDevice(
         udid: 'TEST-UDID',
-        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
+        runProcess: (exe, args, {environment}) async => ProcessResult(0, 0, '', ''),
       );
 
       final instance = AppInstance(process: FakeProcess());
@@ -784,7 +785,7 @@ void main() {
     test('parses aapt2 dump badging output', () async {
       final info = await extractPackageInfo(
         '/fake/app.apk',
-        runProcess: (exe, args) async {
+        runProcess: (exe, args, {environment}) async {
           return ProcessResult(0, 0,
               "package: name='com.example.myapp' versionCode='1'\n"
               "launchable-activity: name='com.example.myapp.MainActivity'\n",
@@ -799,11 +800,251 @@ void main() {
       expect(
         () => extractPackageInfo(
           '/fake/app.apk',
-          runProcess: (exe, args) async =>
+          runProcess: (exe, args, {environment}) async =>
               ProcessResult(0, 1, '', 'not found'),
         ),
         throwsStateError,
       );
+    });
+  });
+
+  group('parseAppEnv', () {
+    test('parses KEY=VALUE pairs', () {
+      expect(parseAppEnv(['FOO=bar', 'BAZ=qux']), {'FOO': 'bar', 'BAZ': 'qux'});
+    });
+
+    test('returns an empty map for no entries', () {
+      expect(parseAppEnv([]), isEmpty);
+    });
+
+    test('splits on the first = only', () {
+      // The motivating case: a base64 capability token carries `=` padding,
+      // and an inner `=` must stay part of the value.
+      expect(
+        parseAppEnv(['TOKEN=eyJhbGciOiJIUzI1NiJ9.abc=def==']),
+        {'TOKEN': 'eyJhbGciOiJIUzI1NiJ9.abc=def=='},
+      );
+    });
+
+    test('allows an empty value', () {
+      expect(parseAppEnv(['EMPTY=']), {'EMPTY': ''});
+    });
+
+    test('last entry wins for a repeated key', () {
+      expect(parseAppEnv(['K=1', 'K=2']), {'K': '2'});
+    });
+
+    test('throws when the entry has no =', () {
+      expect(
+        () => parseAppEnv(['JUST_A_KEY']),
+        throwsA(isA<FormatException>()
+            .having((e) => e.message, 'message', contains('KEY=VALUE'))),
+      );
+    });
+
+    test('throws on an empty key', () {
+      expect(
+        () => parseAppEnv(['=value']),
+        throwsA(isA<FormatException>().having(
+            (e) => e.message, 'message', contains('empty variable name'))),
+      );
+    });
+
+    test('throws on a key that is not a valid env var name', () {
+      for (final bad in ['MY-KEY=1', '1KEY=1', 'MY KEY=1']) {
+        expect(
+          () => parseAppEnv([bad]),
+          throwsA(isA<FormatException>().having((e) => e.message, 'message',
+              contains('not a valid environment variable name'))),
+          reason: bad,
+        );
+      }
+    });
+  });
+
+  group('desktopLaunchEnvironment', () {
+    test('merges app env over the parent environment', () {
+      final env = desktopLaunchEnvironment(
+        appEnv: {'TOKEN': 'abc', 'PATH': '/override'},
+        parentEnvironment: {'PATH': '/usr/bin', 'HOME': '/home/me'},
+      );
+      expect(env['TOKEN'], 'abc');
+      expect(env['PATH'], '/override');
+      expect(env['HOME'], '/home/me');
+    });
+
+    test('keeps FLUTTER_VM_SERVICE_PORT=0 even when app env sets it', () {
+      // VM service discovery and the whole hot reload pipeline depend on the
+      // engine choosing an ephemeral port; a stray --app-env must not win.
+      final env = desktopLaunchEnvironment(
+        appEnv: {'FLUTTER_VM_SERVICE_PORT': '5555'},
+        parentEnvironment: {},
+      );
+      expect(env['FLUTTER_VM_SERVICE_PORT'], '0');
+    });
+
+    test('sets FLUTTER_VM_SERVICE_PORT with no app env', () {
+      final env = desktopLaunchEnvironment(parentEnvironment: {});
+      expect(env, {'FLUTTER_VM_SERVICE_PORT': '0'});
+    });
+  });
+
+  group('simctlChildEnvironment', () {
+    test('prefixes each key with SIMCTL_CHILD_', () {
+      expect(
+        simctlChildEnvironment({'TOKEN': 'abc', 'MODE': 'e2e'}),
+        {'SIMCTL_CHILD_TOKEN': 'abc', 'SIMCTL_CHILD_MODE': 'e2e'},
+      );
+    });
+
+    test('is empty for empty input', () {
+      expect(simctlChildEnvironment({}), isEmpty);
+    });
+  });
+
+  group('Device.supportsAppEnv', () {
+    test('is true for devices that can set process environment', () {
+      expect(MacOSDevice().supportsAppEnv, isTrue);
+      expect(LinuxDevice().supportsAppEnv, isTrue);
+      expect(WindowsDevice().supportsAppEnv, isTrue);
+      expect(IOSSimulatorDevice(udid: 'X').supportsAppEnv, isTrue);
+      expect(IOSDevice(udid: 'X').supportsAppEnv, isTrue);
+    });
+
+    test('is false for devices with no app-env channel', () {
+      expect(AndroidDevice(deviceId: 'serial').supportsAppEnv, isFalse);
+      expect(WebDevice().supportsAppEnv, isFalse);
+      expect(_MinimalDevice().supportsAppEnv, isFalse);
+    });
+  });
+
+  group('--app-env delivery', () {
+    test('MacOSDevice passes app env to Process.start', () async {
+      Map<String, String>? captured;
+      final fakeAppProcess = FakeProcess();
+
+      final device = MacOSDevice(
+        startProcess: (exe, args, {environment}) async {
+          captured = environment;
+          return fakeAppProcess;
+        },
+      );
+
+      Future.delayed(Duration(milliseconds: 20), () {
+        fakeAppProcess.emitStdout(
+            'The Dart VM service is listening on http://127.0.0.1:12345/test=/');
+      });
+
+      await device.launch('/path/to/MyApp.app',
+          appEnv: {'WHISPURR_E2E_REGISTRATION': 'tok=='});
+
+      expect(captured, {'WHISPURR_E2E_REGISTRATION': 'tok=='});
+    });
+
+    test('IOSSimulatorDevice maps app env onto the simctl launch process',
+        () async {
+      final calls = <(String, List<String>, Map<String, String>?)>[];
+      final fakeLog = FakeProcess();
+
+      final device = IOSSimulatorDevice(
+        udid: 'TEST-UDID',
+        bundleId: 'com.example.test',
+        runProcess: (exe, args, {environment}) async {
+          calls.add((exe, args, environment));
+          return ProcessResult(0, 0, '', '');
+        },
+        startProcess: (exe, args, {environment}) async {
+          calls.add((exe, args, environment));
+          return fakeLog;
+        },
+      );
+
+      Future.delayed(Duration(milliseconds: 10), () => fakeLog.complete(0));
+
+      await device.launch('/path/to/MyApp.app', appEnv: {'TOKEN': 'abc=='});
+
+      final launchCall = calls.firstWhere((c) => c.$2.contains('launch'));
+      expect(launchCall.$3, {'SIMCTL_CHILD_TOKEN': 'abc=='});
+
+      // The install step must not inherit the child-env override.
+      final installCall = calls.firstWhere((c) => c.$2.contains('install'));
+      expect(installCall.$3, isNull);
+    });
+
+    test('IOSSimulatorDevice leaves simctl launch env null with no app env',
+        () async {
+      final calls = <(String, List<String>, Map<String, String>?)>[];
+      final fakeLog = FakeProcess();
+
+      final device = IOSSimulatorDevice(
+        udid: 'TEST-UDID',
+        bundleId: 'com.example.test',
+        runProcess: (exe, args, {environment}) async {
+          calls.add((exe, args, environment));
+          return ProcessResult(0, 0, '', '');
+        },
+        startProcess: (exe, args, {environment}) async => fakeLog,
+      );
+
+      Future.delayed(Duration(milliseconds: 10), () => fakeLog.complete(0));
+
+      await device.launch('/path/to/MyApp.app');
+
+      final launchCall = calls.firstWhere((c) => c.$2.contains('launch'));
+      expect(launchCall.$3, isNull);
+    });
+
+    test('IOSDevice merges app env into --environment-variables JSON',
+        () async {
+      final startCalls = <List<String>>[];
+      final fakeConsole = FakeProcess();
+
+      final device = IOSDevice(
+        udid: 'TEST-UDID',
+        bundleId: 'com.example.test',
+        runProcess: (exe, args, {environment}) async =>
+            ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args, {environment}) async {
+          startCalls.add(args);
+          return fakeConsole;
+        },
+      );
+
+      Future.delayed(Duration(milliseconds: 10), () {
+        fakeConsole.emitStdout('Launched application with pid 123');
+      });
+
+      // The launch proceeds past `devicectl process launch` and then fails
+      // looking up the PID (no json output from the fake) — by which point the
+      // argument we care about has already been captured.
+      await expectLater(
+        device.launch('/path/to/MyApp.app', appEnv: {'TOKEN': 'abc=='}),
+        throwsStateError,
+      );
+
+      final launchArgs =
+          startCalls.firstWhere((a) => a.contains('--environment-variables'));
+      final envJson =
+          launchArgs[launchArgs.indexOf('--environment-variables') + 1];
+      expect(jsonDecode(envJson), {
+        'OS_ACTIVITY_DT_MODE': 'enable',
+        'TOKEN': 'abc==',
+      });
+    });
+
+    test('unsupported devices reject app env rather than dropping it',
+        () async {
+      for (final device in <Device>[
+        AndroidDevice(deviceId: 'serial'),
+        WebDevice(),
+      ]) {
+        await expectLater(
+          device.launch('/path/to/app', appEnv: {'TOKEN': 'abc'}),
+          throwsA(isA<UnsupportedError>().having(
+              (e) => e.message, 'message', contains('--app-env'))),
+          reason: device.name,
+        );
+      }
     });
   });
 }
@@ -813,7 +1054,9 @@ class _MinimalDevice extends Device {
   String get name => 'Minimal';
 
   @override
-  Future<AppInstance> launch(String appPath) => throw UnimplementedError();
+  Future<AppInstance> launch(String appPath,
+          {Map<String, String> appEnv = const {}}) =>
+      throw UnimplementedError();
 
   @override
   Future<void> stop(AppInstance instance) => throw UnimplementedError();

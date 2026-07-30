@@ -1,0 +1,40 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_flutter//flutter:macos.bzl", "flutter_apple_plugin_library")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+# Direction A: the ObjC half imports `<module>-Swift.h`. The shape of
+# flutter_secure_storage — an ObjC `+registerWithRegistrar:` shim in front of a
+# Swift implementation.
+flutter_apple_plugin_library(
+    name = "objc_swift_plugin_apple_macos",
+    srcs = glob(["macos/Classes/**"]),
+    module_name = "objc_swift_plugin",
+    objc_imports_swift_header = True,
+    platform = "macos",
+    visibility = ["//visibility:public"],
+)
+
+# Stands in for the generated plugin registrant. Pins that `import <package>`
+# surfaces both halves even though the user's Swift had to be relocated to
+# `<module>_swift` to break the ObjC → Swift cycle.
+swift_library(
+    name = "objc_swift_registrant_probe",
+    srcs = ["registrant_probe.swift"],
+    module_name = "ObjcSwiftRegistrantProbe",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":objc_swift_plugin_apple_macos"],
+)
+
+# The inner objc_library is listed explicitly: building the swift_library only
+# needs the ObjC module map + headers, so the `.m` files are not compiled until
+# something links the archive.
+build_test(
+    name = "objc_swift_plugin_macos_build_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [
+        ":_objc_swift_plugin_apple_macos__objc",
+        ":objc_swift_plugin_apple_macos",
+        ":objc_swift_registrant_probe",
+    ],
+)

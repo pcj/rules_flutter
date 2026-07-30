@@ -69,18 +69,94 @@ def _has_files_under(ctx, relative_path, extensions):
                     return True
     return False
 
+# Apple platform names that appear as SwiftPM sibling-target suffixes. Keyed by
+# the platform being built; the value is the set of suffixes belonging to some
+# *other* Apple platform, which must not be pulled into this platform's spoke.
+_FOREIGN_SWIFTPM_TARGET_SUFFIXES = {
+    "ios": ["_macos", "_osx"],
+    "macos": ["_ios"],
+}
+
+def swiftpm_target_is_for_platform(target_name, package_name, platform):
+    """Whether a SwiftPM target directory belongs in `platform`'s spoke.
+
+    A SwiftPM package can declare several targets, and a Flutter plugin using
+    the shared-darwin layout names the per-platform ones by suffix:
+    `Sources/{video_player_avfoundation, video_player_avfoundation_ios,
+    video_player_avfoundation_macos}`, matching the podspec's
+    `s.ios.source_files` / `s.osx.source_files`. Globbing every sibling would
+    compile AppKit sources into an iOS build, so foreign-platform suffixes are
+    dropped.
+
+    The package's own directory always belongs, which is what keeps a package
+    that is *named* for a platform (`image_picker_ios`, whose target really is
+    `Sources/image_picker_ios`) from being mistaken for a foreign sibling.
+
+    Args:
+        target_name: Basename of the directory under `Sources/`.
+        package_name: The pub package name.
+        platform: `"ios"` or `"macos"`.
+
+    Returns:
+        True when the target's sources belong in this platform's spoke.
+    """
+    if target_name == package_name:
+        return True
+    for suffix in _FOREIGN_SWIFTPM_TARGET_SUFFIXES.get(platform, []):
+        if target_name.endswith(suffix):
+            return False
+    return True
+
+def _detect_swiftpm_target_dirs(ctx, sources_root, package_name, platform):
+    """List the SwiftPM target directories under `sources_root`.
+
+    `Package.swift` is the authority on which targets a package declares, but
+    SwiftPM's convention is that a target's `path` defaults to
+    `Sources/<target name>` — and Flutter's first-party plugins spell it out
+    that way explicitly. Enumerating the directory is therefore a faithful
+    proxy for parsing Swift source, and does not go stale when the manifest
+    grows a target. (Test targets live under `Tests/`, not here.)
+
+    Returned in sorted order so the generated BUILD content is deterministic.
+    """
+    root = ctx.path(sources_root)
+    if not root.exists:
+        return []
+
+    target_dirs = []
+    for entry in root.readdir():
+        if not entry.is_dir:
+            continue
+        if not swiftpm_target_is_for_platform(entry.basename, package_name, platform):
+            continue
+        target_dir = sources_root + "/" + entry.basename
+        if _has_files_under(ctx, target_dir, _APPLE_SRC_EXTENSIONS):
+            target_dirs.append(target_dir)
+    return sorted(target_dirs)
+
 def _detect_apple_source_dirs(ctx, package_name, platform, shared_darwin_source):
     """List Apple source directory globs for the given platform.
 
     Returns the relative-to-package-root directories that contain Apple
     sources for `platform`. Empty list when no sources are detected.
+
+    Every SwiftPM target under `Sources/` is collected, not just the one named
+    after the package: `camera_avfoundation` splits its pigeon ObjC into a
+    sibling `Sources/camera_avfoundation_objc` target that the podspec folds
+    back into a single pod (`s.source_files =
+    'camera_avfoundation/Sources/camera_avfoundation*/**/*.{h,m,swift}'`).
+    Globbing only `Sources/<pkg>` left the ObjC out of the build entirely, and
+    the Swift half failed with ~230 `cannot find type 'FCP*' in scope`.
     """
     candidates = []
 
-    # Modern SwiftPM layout: <platform>/<pkg>/Sources/<pkg>/...
-    swiftpm_dir = "{plat}/{pkg}/Sources/{pkg}".format(plat = platform, pkg = package_name)
-    if _has_files_under(ctx, swiftpm_dir, _APPLE_SRC_EXTENSIONS):
-        candidates.append(swiftpm_dir)
+    # Modern SwiftPM layout: <platform>/<pkg>/Sources/<target>/...
+    candidates.extend(_detect_swiftpm_target_dirs(
+        ctx,
+        "{plat}/{pkg}/Sources".format(plat = platform, pkg = package_name),
+        package_name,
+        platform,
+    ))
 
     # Shared darwin source layout: darwin/Classes/...
     if shared_darwin_source:
@@ -89,9 +165,12 @@ def _detect_apple_source_dirs(ctx, package_name, platform, shared_darwin_source)
             candidates.append(darwin_dir)
 
         # Legacy darwin SwiftPM (older path_provider_foundation versions).
-        darwin_swiftpm_dir = "darwin/{pkg}/Sources/{pkg}".format(pkg = package_name)
-        if _has_files_under(ctx, darwin_swiftpm_dir, _APPLE_SRC_EXTENSIONS):
-            candidates.append(darwin_swiftpm_dir)
+        candidates.extend(_detect_swiftpm_target_dirs(
+            ctx,
+            "darwin/{pkg}/Sources".format(pkg = package_name),
+            package_name,
+            platform,
+        ))
 
     # Legacy split layout: <platform>/Classes/...
     legacy_dir = "{plat}/Classes".format(plat = platform)
@@ -123,6 +202,42 @@ def _detect_apple_include_dirs(ctx, source_dirs, package_name):
             if ctx.path(nested).exists:
                 include_dirs.append(nested)
     return include_dirs
+
+def _detect_objc_imports_swift_header(ctx, source_dirs, package_name):
+    """Detect the ObjC → Swift plugin shape.
+
+    True when any `.m`/`.mm`/`.h` under `source_dirs` imports the Swift
+    interop header `<pkg>-Swift.h`. That is the shim shape — an ObjC
+    `+registerWithRegistrar:` forwarding to a Swift implementation, so the
+    plugin still registers from an ObjC-only host app — and it inverts the
+    dependency edge inside `flutter_apple_plugin_library`. Both spellings
+    upstream uses are covered by matching the bare filename:
+
+        #import <flutter_secure_storage/flutter_secure_storage-Swift.h>
+        #import "flutter_secure_storage-Swift.h"
+
+    This lives in the repo rule because a Starlark macro only ever sees
+    labels; reading source text needs `ctx.read`.
+    """
+    needle = "{}-Swift.h".format(package_name)
+    for src_dir in source_dirs:
+        root = ctx.path(src_dir)
+        if not root.exists:
+            continue
+        stack = [root]
+        for _ in range(10000):  # bound the walk; pub packages are not deep
+            if not stack:
+                break
+            d = stack.pop()
+            if not d.exists:
+                continue
+            for entry in d.readdir():
+                if entry.is_dir:
+                    stack.append(entry)
+                elif entry.basename.rsplit(".", 1)[-1] in ("m", "mm", "h"):
+                    if needle in ctx.read(entry):
+                        return True
+    return False
 
 def _detect_apple_privacy_manifests(ctx, source_dirs):
     """Find each plugin source dir's `PrivacyInfo.xcprivacy` file.
@@ -563,6 +678,8 @@ def _make_flutter_plugin_build_content(
         apple_ios_include_dirs,
         apple_macos_privacy_manifests,
         apple_ios_privacy_manifests,
+        apple_macos_objc_imports_swift,
+        apple_ios_objc_imports_swift,
         linux_src_dir,
         windows_src_dir,
         fonts_json_str = "",
@@ -618,12 +735,14 @@ flutter_apple_plugin_library(
     srcs = {srcs},
     includes = {includes},
     module_name = "{name}",
+    objc_imports_swift_header = {objc_imports_swift},
     platform = "macos",
     visibility = ["//visibility:public"],
 )""".format(
             name = name,
             srcs = _glob_block(apple_macos_srcs_dirs, _APPLE_SRC_EXTENSIONS),
             includes = repr(apple_macos_include_dirs),
+            objc_imports_swift = repr(apple_macos_objc_imports_swift),
         ))
 
     if apple_ios_srcs_dirs:
@@ -633,12 +752,14 @@ flutter_apple_plugin_library(
     srcs = {srcs},
     includes = {includes},
     module_name = "{name}",
+    objc_imports_swift_header = {objc_imports_swift},
     platform = "ios",
     visibility = ["//visibility:public"],
 )""".format(
             name = name,
             srcs = _glob_block(apple_ios_srcs_dirs, _APPLE_SRC_EXTENSIONS),
             includes = repr(apple_ios_include_dirs),
+            objc_imports_swift = repr(apple_ios_objc_imports_swift),
         ))
 
     if linux_src_dir:
@@ -1146,6 +1267,8 @@ def _flutter_pub_package_impl(ctx):
         apple_ios_include_dirs = []
         apple_macos_privacy_manifests = []
         apple_ios_privacy_manifests = []
+        apple_macos_objc_imports_swift = False
+        apple_ios_objc_imports_swift = False
 
         if macos_info and macos_info.get("pluginClass", ""):
             apple_macos_srcs_dirs = _detect_apple_source_dirs(
@@ -1163,6 +1286,11 @@ def _flutter_pub_package_impl(ctx):
                 ctx,
                 apple_macos_srcs_dirs,
             )
+            apple_macos_objc_imports_swift = _detect_objc_imports_swift_header(
+                ctx,
+                apple_macos_srcs_dirs,
+                ctx.attr.package_name,
+            )
 
         if ios_info and ios_info.get("pluginClass", ""):
             apple_ios_srcs_dirs = _detect_apple_source_dirs(
@@ -1179,6 +1307,11 @@ def _flutter_pub_package_impl(ctx):
             apple_ios_privacy_manifests = _detect_apple_privacy_manifests(
                 ctx,
                 apple_ios_srcs_dirs,
+            )
+            apple_ios_objc_imports_swift = _detect_objc_imports_swift_header(
+                ctx,
+                apple_ios_srcs_dirs,
+                ctx.attr.package_name,
             )
 
         # Linux/Windows desktop sources: scan whenever pluginClass is
@@ -1218,6 +1351,8 @@ def _flutter_pub_package_impl(ctx):
             apple_ios_include_dirs = apple_ios_include_dirs,
             apple_macos_privacy_manifests = apple_macos_privacy_manifests,
             apple_ios_privacy_manifests = apple_ios_privacy_manifests,
+            apple_macos_objc_imports_swift = apple_macos_objc_imports_swift,
+            apple_ios_objc_imports_swift = apple_ios_objc_imports_swift,
             linux_src_dir = linux_src_dir,
             windows_src_dir = windows_src_dir,
             fonts_json_str = fonts_json_str,

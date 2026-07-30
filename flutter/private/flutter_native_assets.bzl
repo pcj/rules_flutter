@@ -21,14 +21,18 @@ The manifest is always emitted, even when the depset is empty
 (`{"format-version":[1,0,0],"native-assets":{}}`). That keeps the
 kernel-compile path uniform — no `if manifest:` branches downstream.
 
-The Flutter engine reads the relative-path entries verbatim and
-`dlopen`s the basename inside the platform bundle slot:
+The Flutter engine reads the path entries verbatim and `dlopen`s them:
 
-  * macOS: `<App>.app/Contents/Frameworks/<basename>`
-  * iOS:   `<App>.app/Frameworks/<basename>`
+  * macOS: `<App>.app/Contents/Frameworks/<Name>.framework/<Name>`
+  * iOS:   `<App>.app/Frameworks/<Name>.framework/<Name>`
   * Linux: `<bundle>/lib/<basename>` (resolved relative to the runner)
   * Windows: next to the runner exe
   * Android: `lib/<abi>/<basename>` inside the APK
+
+Apple is the odd one: a bundled code asset is not a loose dylib but a
+framework, because a bare relative `dlopen` name sends dyld down the
+*library* fallback search path (`/usr/lib`, …) and never looks inside the
+app bundle. `flutter_native_asset` packages the dylib accordingly.
 
 Multi-arch Apple builds are out of scope: rules_flutter targets one
 arch per `bazel build` invocation. Universal binaries flow through
@@ -59,15 +63,55 @@ _OS_ARCH_TO_TARGET = {
     ("android", "x64"): "android_x64",
 }
 
+APPLE_TARGET_OSES = ("macos", "ios")
+
+def apple_native_asset_framework_name(bundle_filename):
+    """Return the framework name flutter_tools would pick for `bundle_filename`.
+
+    Mirrors `frameworkUri()` in flutter_tools'
+    `isolated/native_assets/macos/native_assets_host.dart`: drop a `.dylib`
+    extension, drop a leading `lib` if it was a dylib, then strip anything
+    outside `[A-Za-z0-9_-]` (the framework name becomes part of a bundle
+    identifier). `objective_c.dylib` → `objective_c`, `libfoo.dylib` → `foo`.
+
+    Args:
+        bundle_filename: The dylib's filename (e.g. `objective_c.dylib`).
+
+    Returns:
+        The framework name, without the `.framework` suffix.
+    """
+    name = bundle_filename
+    was_dylib = name.endswith(".dylib")
+    if was_dylib:
+        name = name[:-len(".dylib")]
+        if name.startswith("lib"):
+            name = name[len("lib"):]
+    sanitized = ""
+    for char in name.elems():
+        if char.isalnum() or char == "_" or char == "-":
+            sanitized += char
+    return sanitized
+
 def _path_list_for(asset):
     """Return the manifest path-list shape for `asset`.
 
-    The engine's `KernelAssetAbsolutePath` emits a single-segment Uri
-    (`Uri(path: fileName)`) which serializes to the bare basename. We do
-    the same here regardless of OS — every bundle slot ultimately places
-    the dylib/so/dll where the engine's `dlopen` resolves the basename.
+    For a bundled code asset the engine `dlopen`s this string verbatim
+    (`dart_isolate.cc` maps `"absolute"` straight onto
+    `NativeAssets::DlopenAbsolute`), so it has to name the file exactly as
+    it sits in the platform's bundle slot.
+
+    On Apple platforms that is **not** a bare dylib name. flutter_tools
+    packages every `dynamic_loading_bundle` asset into its own framework and
+    records `<Name>.framework/<Name>` — see `_targetLocationIOS` /
+    `_targetLocationMacOS`, both of which route through `frameworkUri()`. A
+    bare `foo.dylib` sends dyld down the *library* fallback search path
+    (`/usr/lib`, …) and never reaches the app bundle, which is exactly the
+    "tried: <system paths only>" dlopen failure a bare name produces.
     """
     if asset.link_mode == "dynamic_loading_bundle":
+        if asset.target_os in APPLE_TARGET_OSES:
+            framework_name = apple_native_asset_framework_name(asset.bundle_filename)
+            return ["absolute", "%s.framework/%s" % (framework_name, framework_name)]
         return ["absolute", asset.bundle_filename]
     if asset.link_mode == "dynamic_loading_system":
         return ["system", asset.system_uri]

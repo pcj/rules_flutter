@@ -85,9 +85,12 @@ def flutter_kernel_compile_action(
         args.add("--aot")
         args.add("--tfa")
 
-    # Compilation mode flags
+    # Compilation mode flags. Gated on `aot` as well as `-c`, because a profile
+    # build is AOT under `-c dbg` and must not carry asserts: flutter_tools
+    # passes `--enable-asserts` for BuildMode.debug only, and profile exists to
+    # observe release-like behavior.
     bazel_mode = ctx.var["COMPILATION_MODE"]
-    if bazel_mode == "dbg":
+    if bazel_mode == "dbg" and not aot:
         args.add("--enable-asserts")
 
     for d in defines:

@@ -31,7 +31,39 @@ abstract class Device {
   /// Launch the app and return the running instance.
   ///
   /// [appPath] is the path to the built application artifact.
-  Future<AppInstance> launch(String appPath);
+  ///
+  /// [appEnv] holds `KEY=VALUE` pairs (from `run --app-env`) to set on the
+  /// *launched app's* process environment, readable from Dart via
+  /// `Platform.environment`. This is deliberately not `--dart-define`:
+  /// a dart-define is a Bazel build input, so a per-run value (a capability
+  /// token, a test fixture path) would rebuild the app on every run and land
+  /// in the action cache. Devices that cannot deliver process environment to
+  /// the app must report [supportsAppEnv] == false and call
+  /// [checkAppEnvSupported] so the value fails loudly instead of vanishing.
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}});
+
+  /// Whether this device can deliver [launch]'s `appEnv` to the app process.
+  ///
+  /// Defaults to false: silently dropping an environment variable the caller
+  /// asked for is worse than refusing the launch, so support is opt-in.
+  bool get supportsAppEnv => false;
+
+  /// Throw if [appEnv] is non-empty on a device that can't deliver it.
+  ///
+  /// Call at the top of [launch]. `run` also pre-flights this across all
+  /// resolved devices before the Bazel build, so the common case fails in
+  /// under a second rather than after a full app build.
+  void checkAppEnvSupported(Map<String, String> appEnv) {
+    if (appEnv.isEmpty || supportsAppEnv) return;
+    throw UnsupportedError(
+      '--app-env is not supported on $name '
+      '(requested: ${appEnv.keys.toList()..sort()}). '
+      'Supported devices: macOS, Linux, Windows, iOS Simulator, iOS device. '
+      'On other platforms, pass the value as a --dart-define at build time '
+      'instead — note that it then becomes a build input.',
+    );
+  }
 
   /// Stop the running app.
   Future<void> stop(AppInstance instance);
@@ -104,18 +136,25 @@ class MacOSDevice extends Device {
   })  : _runProcess = runProcess ?? Process.run,
         _startProcess = startProcess ?? _defaultStart;
 
-  static Future<Process> _defaultStart(String exe, List<String> args) {
-    return Process.start(exe, args, environment: {
-      ...Platform.environment,
-      'FLUTTER_VM_SERVICE_PORT': '0',
-    });
+  static Future<Process> _defaultStart(String exe, List<String> args,
+      {Map<String, String>? environment}) {
+    return Process.start(exe, args,
+        environment: desktopLaunchEnvironment(appEnv: environment));
   }
 
   @override
   String get name => 'macOS';
 
+  /// macOS launches the bundle executable directly, so `--app-env` pairs go
+  /// straight onto `Process.start(environment: ...)`.
   @override
-  Future<AppInstance> launch(String appPath) async {
+  bool get supportsAppEnv => true;
+
+  @override
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Extract .app from .zip if needed (Bazel macOS bundles are zipped).
     String resolvedPath = appPath;
     if (appPath.endsWith('.zip')) {
@@ -135,6 +174,7 @@ class MacOSDevice extends Device {
     final process = await _startProcess(
       executable,
       [],
+      environment: appEnv,
     );
 
     // Listen for the VM service URI on stdout.
@@ -221,15 +261,18 @@ class LinuxDevice extends Device {
   })  : _runProcess = runProcess ?? Process.run,
         _startProcess = startProcess ?? _defaultStart;
 
-  static Future<Process> _defaultStart(String exe, List<String> args) {
-    return Process.start(exe, args, environment: {
-      ...Platform.environment,
-      'FLUTTER_VM_SERVICE_PORT': '0',
-    });
+  static Future<Process> _defaultStart(String exe, List<String> args,
+      {Map<String, String>? environment}) {
+    return Process.start(exe, args,
+        environment: desktopLaunchEnvironment(appEnv: environment));
   }
 
   @override
   String get name => 'Linux';
+
+  /// Same shape as macOS — the bundle executable is spawned directly.
+  @override
+  bool get supportsAppEnv => true;
 
   @override
   List<String> get buildArgs => Platform.isLinux
@@ -237,7 +280,10 @@ class LinuxDevice extends Device {
       : const ['--platforms=@rules_flutter//flutter/platforms:linux_x64'];
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Bundle directories contain the executable at <dir>/<name>.
     String executable = appPath;
     if (FileSystemEntity.isDirectorySync(appPath)) {
@@ -245,7 +291,7 @@ class LinuxDevice extends Device {
       executable = p.join(appPath, dirName);
     }
 
-    final process = await _startProcess(executable, []);
+    final process = await _startProcess(executable, [], environment: appEnv);
     final vmServiceUri = await _discoverVmServiceUri(process);
     return AppInstance(process: process, vmServiceUri: vmServiceUri);
   }
@@ -280,15 +326,18 @@ class WindowsDevice extends Device {
     ProcessStarter? startProcess,
   }) : _startProcess = startProcess ?? _defaultStart;
 
-  static Future<Process> _defaultStart(String exe, List<String> args) {
-    return Process.start(exe, args, environment: {
-      ...Platform.environment,
-      'FLUTTER_VM_SERVICE_PORT': '0',
-    });
+  static Future<Process> _defaultStart(String exe, List<String> args,
+      {Map<String, String>? environment}) {
+    return Process.start(exe, args,
+        environment: desktopLaunchEnvironment(appEnv: environment));
   }
 
   @override
   String get name => 'Windows';
+
+  /// Same shape as macOS — the bundle executable is spawned directly.
+  @override
+  bool get supportsAppEnv => true;
 
   @override
   List<String> get buildArgs => Platform.isWindows
@@ -296,7 +345,10 @@ class WindowsDevice extends Device {
       : const ['--platforms=@rules_flutter//flutter/platforms:windows_x64'];
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Bundle directories contain the executable at <dir>/<name>.exe.
     String executable = appPath;
     if (FileSystemEntity.isDirectorySync(appPath)) {
@@ -304,7 +356,7 @@ class WindowsDevice extends Device {
       executable = p.join(appPath, '$dirName.exe');
     }
 
-    final process = await _startProcess(executable, []);
+    final process = await _startProcess(executable, [], environment: appEnv);
     final vmServiceUri = await _discoverVmServiceUri(process);
     return AppInstance(process: process, vmServiceUri: vmServiceUri);
   }
@@ -346,12 +398,93 @@ class WindowsDevice extends Device {
 }
 
 /// Signature for running a process and returning its result (allows test injection).
+///
+/// [environment] carries *overrides* merged over the inherited environment,
+/// matching `Process.run(environment:)` with its default
+/// `includeParentEnvironment: true`. It is on this seam (not just the
+/// streaming one) because `xcrun simctl launch` has no argument for the app's
+/// environment — it reads `SIMCTL_CHILD_<KEY>` off its *own* environment.
 typedef ProcessRunSync = Future<ProcessResult> Function(
-    String executable, List<String> arguments);
+    String executable, List<String> arguments,
+    {Map<String, String>? environment});
 
 /// Signature for starting a streaming process (allows test injection).
+///
+/// [environment] carries *overrides* merged over the inherited environment,
+/// matching `Process.start(environment:)` with its default
+/// `includeParentEnvironment: true`.
 typedef ProcessStarter = Future<Process> Function(
-    String executable, List<String> arguments);
+    String executable, List<String> arguments,
+    {Map<String, String>? environment});
+
+/// Build the environment for a directly-spawned desktop app process.
+///
+/// [appEnv] holds the user's `--app-env` pairs. `FLUTTER_VM_SERVICE_PORT` is
+/// applied *after* them on purpose: the dev tool's whole VM-service discovery
+/// and hot-reload pipeline depends on the engine picking an ephemeral port,
+/// and a stray `--app-env FLUTTER_VM_SERVICE_PORT=...` would break it in a way
+/// that looks like a hang rather than a misconfiguration.
+Map<String, String> desktopLaunchEnvironment({
+  Map<String, String>? appEnv,
+  Map<String, String>? parentEnvironment,
+}) {
+  return {
+    ...(parentEnvironment ?? Platform.environment),
+    ...?appEnv,
+    'FLUTTER_VM_SERVICE_PORT': '0',
+  };
+}
+
+/// Map `--app-env` pairs to the variables `xcrun simctl launch` forwards.
+///
+/// simctl has no command-line argument for the launched app's environment.
+/// Instead it scans *its own* environment for `SIMCTL_CHILD_<KEY>`, strips the
+/// prefix, and sets `<KEY>` on the spawned app process. So these go on the
+/// simctl invocation, not on the app.
+Map<String, String> simctlChildEnvironment(Map<String, String> appEnv) {
+  return {
+    for (final entry in appEnv.entries) 'SIMCTL_CHILD_${entry.key}': entry.value,
+  };
+}
+
+/// Parse `--app-env KEY=VALUE` entries into a map.
+///
+/// Splits on the **first** `=` only — values routinely contain `=` (base64
+/// padding on a capability token is the motivating case). Later entries win
+/// over earlier ones with the same key, matching shell assignment.
+///
+/// Throws [FormatException] on an entry with no `=`, an empty key, or a key
+/// that isn't a portable environment variable name. Failing here is the point:
+/// a typo'd `--app-env` that silently did nothing would surface much later as
+/// an unexplained empty `Platform.environment` lookup inside the app.
+Map<String, String> parseAppEnv(List<String> entries) {
+  final result = <String, String>{};
+  for (final entry in entries) {
+    final eq = entry.indexOf('=');
+    if (eq < 0) {
+      throw FormatException(
+        "Invalid --app-env entry '$entry': expected KEY=VALUE.",
+      );
+    }
+    final key = entry.substring(0, eq);
+    if (key.isEmpty) {
+      throw FormatException(
+        "Invalid --app-env entry '$entry': empty variable name.",
+      );
+    }
+    if (!_envVarNamePattern.hasMatch(key)) {
+      throw FormatException(
+        "Invalid --app-env entry '$entry': '$key' is not a valid environment "
+        'variable name (expected letters, digits and underscores, not '
+        'starting with a digit).',
+      );
+    }
+    result[key] = entry.substring(eq + 1);
+  }
+  return result;
+}
+
+final _envVarNamePattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 
 /// Resolve `adb` path — checks ANDROID_HOME, macOS default, then PATH.
 String resolveAdb({ProcessRunSync? runProcess}) {
@@ -448,6 +581,17 @@ class AndroidDevice extends Device {
   @override
   String get name => 'Android${deviceId != null ? ' ($deviceId)' : ''}';
 
+  // TODO(app-env): Android has no equivalent of SIMCTL_CHILD_*. `am start`
+  // passes extras to the Intent, not environment variables to the process,
+  // and the only real env hook (`setprop wrap.<package> "ENV=... %s"`) needs
+  // a debuggable build plus a device-side wrapper script, which is neither
+  // cheap nor obviously correct. Until that is wired up, `--app-env` on
+  // Android throws from checkAppEnvSupported rather than silently dropping
+  // the value. A Dart-side option would be to route it through the Intent as
+  // an extra and read it from the platform channel in the embedder.
+  @override
+  bool get supportsAppEnv => false;
+
   @override
   String pickArtifact(List<String> outputs) {
     // android_binary emits `<name>_deploy.jar`, `<name>_unsigned.apk`,
@@ -471,7 +615,10 @@ class AndroidDevice extends Device {
   }
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Auto-detect package info from APK if not provided.
     if (_packageName == null && appPath.endsWith('.apk')) {
       try {
@@ -770,11 +917,19 @@ class IOSSimulatorDevice extends Device {
   @override
   String get name => 'iOS Simulator ($udid)';
 
+  /// Delivered via `SIMCTL_CHILD_<KEY>` on the simctl process — see
+  /// [simctlChildEnvironment].
+  @override
+  bool get supportsAppEnv => true;
+
   @override
   List<String> get buildArgs => const ['--ios_multi_cpus=sim_arm64'];
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Extract .app from .ipa if needed — simctl install requires .app.
     String installPath = appPath;
     if (appPath.endsWith('.ipa')) {
@@ -802,9 +957,14 @@ class IOSSimulatorDevice extends Device {
       'eventMessage contains "Observatory" or eventMessage contains "Dart VM service"',
     ]);
 
-    // Launch app.
+    // Launch app. `--app-env` pairs ride along as SIMCTL_CHILD_<KEY> on this
+    // simctl invocation; simctl strips the prefix and sets them on the app.
     final bundleId = _bundleId ?? await _extractBundleId(installPath);
-    await _runProcess('xcrun', ['simctl', 'launch', udid, bundleId]);
+    await _runProcess(
+      'xcrun',
+      ['simctl', 'launch', udid, bundleId],
+      environment: appEnv.isEmpty ? null : simctlChildEnvironment(appEnv),
+    );
 
     // Discover VM service URI from log stream.
     final uri = await _discoverVmServiceUriFromStream(log);
@@ -905,14 +1065,15 @@ class _IOSSimulatorDeviceBooted extends IOSSimulatorDevice {
   }
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
     final resolvedUdid = await _resolveBootedUdid();
     final real = IOSSimulatorDevice(
       udid: resolvedUdid,
       runProcess: _runProcess,
       startProcess: _startProcess,
     );
-    return real.launch(appPath);
+    return real.launch(appPath, appEnv: appEnv);
   }
 }
 
@@ -958,11 +1119,19 @@ class IOSDevice extends Device {
   @override
   String get name => 'iOS ($udid)';
 
+  /// Delivered through `devicectl device process launch
+  /// --environment-variables`, which already carries `OS_ACTIVITY_DT_MODE`.
+  @override
+  bool get supportsAppEnv => true;
+
   @override
   List<String> get buildArgs => const ['--ios_multi_cpus=arm64'];
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
+
     // Extract .app from .ipa if needed — devicectl install requires .app.
     String installPath = appPath;
     if (appPath.endsWith('.ipa')) {
@@ -1015,6 +1184,14 @@ class IOSDevice extends Device {
     //   6. Discover VM service URI from devicectl --console stdout
 
     // Step 1: Launch paused with --console to capture stdout.
+    //
+    // `--environment-variables` takes one JSON object for the whole launch, so
+    // the user's --app-env pairs are merged into the object rather than
+    // appended as a second flag (a second --environment-variables would
+    // replace the first, dropping OS_ACTIVITY_DT_MODE and with it the console
+    // output this launch path parses the VM service URI out of).
+    // OS_ACTIVITY_DT_MODE is written first so a caller can override it if they
+    // really mean to; keys from --app-env win on collision.
     _consoleLauncherProcess = await _startProcess('xcrun', [
       'devicectl',
       'device',
@@ -1025,7 +1202,10 @@ class IOSDevice extends Device {
       '--start-stopped',
       '--console',
       '--environment-variables',
-      '{"OS_ACTIVITY_DT_MODE": "enable"}',
+      json.encode(<String, String>{
+        'OS_ACTIVITY_DT_MODE': 'enable',
+        ...appEnv,
+      }),
       bundleId,
       '--enable-dart-profiling',
       '--enable-checked-mode',
@@ -1363,14 +1543,15 @@ class _IOSDeviceConnected extends IOSDevice {
   }
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
     final resolvedUdid = await _resolveConnectedUdid();
     final real = IOSDevice(
       udid: resolvedUdid,
       runProcess: _runProcess,
       startProcess: _startProcess,
     );
-    return real.launch(appPath);
+    return real.launch(appPath, appEnv: appEnv);
   }
 }
 
@@ -1440,6 +1621,15 @@ class WebDevice extends Device {
   @override
   String get name => 'Chrome';
 
+  // TODO(app-env): a web app has no process environment —
+  // `Platform.environment` is empty under dart2js/DDC by construction, so
+  // setting env on the Chrome process would not reach the app. Delivering a
+  // per-run value to web would need a different channel entirely (a query
+  // parameter on the bootstrap URL, or a value injected into index.html by
+  // the module server). Until then, refuse rather than drop.
+  @override
+  bool get supportsAppEnv => false;
+
   /// Set the DDC module server for dev mode (hot restart support).
   void setModuleServer(WebModuleServer server) => _moduleServer = server;
 
@@ -1475,7 +1665,9 @@ class WebDevice extends Device {
   }
 
   @override
-  Future<AppInstance> launch(String appPath) async {
+  Future<AppInstance> launch(String appPath,
+      {Map<String, String> appEnv = const {}}) async {
+    checkAppEnvSupported(appEnv);
     if (_moduleServer != null) {
       return _launchWithModuleServer();
     }

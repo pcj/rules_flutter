@@ -57,7 +57,7 @@ load("@rules_swift//swift:swift.bzl", "swift_library")
 load("//flutter/private:constants.bzl", _IOS_MINIMUM_OS_VERSION = "IOS_MINIMUM_OS_VERSION")
 load("//flutter/private:flutter_apple_plugin_library.bzl", _flutter_apple_plugin_library_macro = "flutter_apple_plugin_library")
 load("//flutter/private:flutter_apple_plugins_aggregator.bzl", _flutter_apple_plugins_aggregator = "flutter_apple_plugins_aggregator")
-load("//flutter/private:flutter_ios_application.bzl", _flutter_ios_application = "flutter_ios_application", _flutter_ios_framework_rule = "flutter_ios_framework", _flutter_ios_native_libs_rule = "flutter_ios_native_libs", _flutter_ios_privacy_manifests_rule = "flutter_ios_privacy_manifests")
+load("//flutter/private:flutter_ios_application.bzl", _flutter_ios_application = "flutter_ios_application", _flutter_ios_framework_rule = "flutter_ios_framework", _flutter_ios_native_libs_rule = "flutter_ios_native_libs", _flutter_ios_privacy_manifests_rule = "flutter_ios_privacy_manifests", _flutter_ios_vm_service_plist = "flutter_ios_vm_service_plist")
 load("//flutter/private:flutter_ios_registrant.bzl", _flutter_ios_registrant_rule = "flutter_ios_registrant")
 
 # Re-export constants for user BUILD files.
@@ -123,21 +123,28 @@ def flutter_ios_framework_gen(name, application, minimum_os_version = IOS_MINIMU
         **kwargs
     )
 
-def flutter_ios_engine(name, **kwargs):
-    """Imports the Flutter.xcframework engine, auto-selecting debug or release.
+def flutter_ios_engine(name, profile = False, **kwargs):
+    """Imports the Flutter.xcframework engine, selecting debug, profile or release.
 
     Debug mode (-c dbg): JIT engine for simulator.
     Release mode (-c opt / default): AOT engine for device.
+    Profile (`profile = True`): AOT engine that keeps the VM service.
 
     Args:
         name: Target name. Add to swift_library deps for runner.
+        profile: Select the profile engine regardless of compilation mode. Must
+            match the `flutter_application`'s own `profile` setting — a profile
+            snapshot under the debug (JIT) engine builds fine and then refuses
+            to launch on a physical device. `profile` is an argument rather than
+            part of the select() below because a select() cannot read a rule
+            attribute; see flutter_ios_app's `profile` docs.
         **kwargs: Additional arguments (e.g. visibility, tags).
     """
     tags = kwargs.pop("tags", ["manual"])
 
     apple_dynamic_xcframework_import(
         name = name,
-        xcframework_imports = select({
+        xcframework_imports = ["@flutter_ios_engine_profile//:Flutter_xcframework"] if profile else select({
             "@rules_flutter//flutter/private:dbg": ["@flutter_ios_engine_debug//:Flutter_xcframework"],
             "//conditions:default": ["@flutter_ios_engine//:Flutter_xcframework"],
         }),
@@ -177,13 +184,20 @@ def flutter_ios_info_plist_gen(name, app_name, module_name = "Runner", **kwargs)
         **kwargs
     )
 
-    native.filegroup(
+    # Debug/profile builds get the Dart VM service mDNS keys folded into the
+    # plist rather than appended as a second one — see
+    # flutter_ios_vm_service_plist for why a supplementary plist cannot work.
+    _flutter_ios_vm_service_plist(
+        name = "__%s_vm_service_plist" % name,
+        info_plist = "__%s_plist" % name,
+        tags = tags,
+    )
+
+    native.alias(
         name = name,
-        srcs = ["__%s_plist" % name] + select({
-            "@rules_flutter//flutter:release": [],
-            "//conditions:default": [
-                "@rules_flutter//flutter/private/runners/ios:DartVmServiceMdns.plist",
-            ],
+        actual = select({
+            "@rules_flutter//flutter:release": "__%s_plist" % name,
+            "//conditions:default": "__%s_vm_service_plist" % name,
         }),
         tags = tags,
         visibility = visibility,
@@ -255,6 +269,8 @@ def flutter_ios_app(
         launch_storyboard = None,
         entitlements = None,
         resources = [],
+        extra_deps = [],
+        profile = False,
         **kwargs):
     """Builds a Flutter iOS .app bundle from a flutter_application target.
 
@@ -285,6 +301,61 @@ def flutter_ios_app(
             its absence is a valid, capability-less app and the macro
             ships nothing rather than synthesizing a default.
         resources: Extra resources.
+        extra_deps: Additional link dependencies appended to the internally
+            managed `ios_application` deps (runner, App.framework bundle,
+            native libs). The macro owns `deps` outright — it cannot be
+            passed through `**kwargs` — so this is the supported seam for
+            getting your own libraries into the app's link.
+
+            The motivating case is a Rust/C **FFI static archive**. Dart
+            resolves FFI symbols with `dlsym` at runtime, so nothing in
+            Swift/ObjC references them and the linker drops the whole
+            archive from the binary; the app then fails at startup with
+            `Failed to lookup symbol '...'`. Wrap the archive in a
+            `cc_library(alwayslink = True)` — the rules_apple-native
+            spelling of a podspec's `-force_load` — and pass it here:
+
+                cc_library(
+                    name = "my_ffi_force_load",
+                    srcs = ["//native/mylib:libmylib.a"],
+                    alwayslink = True,
+                    linkopts = ["-framework", "SystemConfiguration"],
+                )
+
+                flutter_ios_app(
+                    name = "my_app_ios",
+                    application = ":my_app",
+                    bundle_id = "com.example.myapp",
+                    extra_deps = [":my_ffi_force_load"],
+                )
+
+            Verify with `nm -gU` over the built binary that the expected
+            symbols are present; an `sh_test` over the release bundle is
+            worth it, since `-dead_strip` / binary stripping differences
+            can otherwise turn this into a Release-only runtime failure.
+        profile: Set True when `application` is a `flutter_application` with
+            `profile = True`. **The two must agree**, and nothing checks it for
+            you — a mismatch builds cleanly and produces a well-formed .ipa that
+            fails only when launched on hardware.
+
+            Why it is an argument rather than something inferred: the engine and
+            the App.framework linkage are chosen with `select()`, and a
+            `select()` cannot read a rule attribute. The macro can, so the
+            decision is made here.
+
+            What it changes:
+              * the embedded engine becomes `@flutter_ios_engine_profile`
+                instead of the `-c dbg`-derived debug/release choice, and
+              * App.framework is linked rather than `bundle_only`, matching
+                release, because a profile App.framework holds a real AOT
+                snapshot rather than a debug stub.
+
+            Why profile exists at all: it is the only mode that runs unattended
+            on a physical iOS device. Debug needs the Dart VM to JIT and iOS 14+
+            permits JIT only while a debugger is attached; release is AOT but
+            sets `dart.vm.product`, tripping any `kReleaseMode` guard the app
+            uses to keep test-only surfaces out of shipping builds. Profile is
+            AOT without product.
         **kwargs: Passed through to ios_application.
     """
     display_name = app_name or name
@@ -333,20 +404,31 @@ def flutter_ios_app(
 
     # 4. Wrap App.framework as dynamic framework import.
     # Debug: bundle_only=True embeds framework without linking (no binary).
+    #
+    # `profile` is decided here in the macro rather than by a select() because a
+    # select() cannot read a rule attribute — which is exactly why profile builds
+    # silently mispaired for so long. See the `profile` arg docs.
     apple_dynamic_framework_import(
         name = "__%s_app_bundle" % name,
         framework_imports = ["__%s_app_framework" % name],
-        bundle_only = select({
+        bundle_only = False if profile else select({
             "@rules_flutter//flutter/private:dbg": True,
             "//conditions:default": False,
         }),
         tags = tags,
     )
 
-    # 5. Import Flutter.xcframework engine — auto-selects debug/release.
+    # 5. Import Flutter.xcframework engine — debug (JIT), profile or release.
+    #
+    # The engine MUST match the application's snapshot mode. A profile
+    # application built at `-c dbg` used to get the debug engine here, because
+    # this select only knew about the compilation mode: an AOT snapshot under a
+    # JIT runtime. It builds cleanly and the .ipa is well-formed; the app then
+    # shows "debug mode Flutter apps can only be launched from Flutter tooling"
+    # on a physical device, because the debug engine wants a debugger attached.
     apple_dynamic_xcframework_import(
         name = "__%s_engine" % name,
-        xcframework_imports = select({
+        xcframework_imports = ["@flutter_ios_engine_profile//:Flutter_xcframework"] if profile else select({
             "@rules_flutter//flutter/private:dbg": ["@flutter_ios_engine_debug//:Flutter_xcframework"],
             "//conditions:default": ["@flutter_ios_engine//:Flutter_xcframework"],
         }),
@@ -433,10 +515,18 @@ def flutter_ios_app(
         else:
             actual_launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD
 
-    # 11. Final ios_application.
-    # Include supplementary plist for NSBonjourServices in debug/profile builds —
-    # required for the Flutter engine to register the Dart VM service via mDNS.
-    # Matches flutter_tools xcode_backend.dart which only adds this for non-release.
+    # 11. Dart VM service mDNS keys, debug/profile only — matches flutter_tools
+    #     xcode_backend.dart, which only adds them for non-release. Folded into
+    #     the app's own plist instead of appended as a second one so an app that
+    #     declares NSLocalNetworkUsageDescription / NSBonjourServices itself
+    #     still builds; see flutter_ios_vm_service_plist.
+    _flutter_ios_vm_service_plist(
+        name = "__%s_vm_service_plist" % name,
+        info_plist = actual_info_plist,
+        tags = tags,
+    )
+
+    # 12. Final ios_application.
     ios_application(
         name = name,
         bundle_id = bundle_id,
@@ -444,20 +534,37 @@ def flutter_ios_app(
         entitlements = entitlements,
         families = families,
         minimum_os_version = minimum_os_version,
-        infoplists = [actual_info_plist] + select({
-            "@rules_flutter//flutter:release": [],
-            "//conditions:default": [
-                "@rules_flutter//flutter/private/runners/ios:DartVmServiceMdns.plist",
-            ],
+        infoplists = select({
+            "@rules_flutter//flutter:release": [actual_info_plist],
+            "//conditions:default": ["__%s_vm_service_plist" % name],
         }),
         version = version,
         launch_storyboard = actual_launch_storyboard,
         resources = resources + ["__%s_privacy_manifests" % name],
+        # NOTE: `__<name>_native_libs` is a plain DefaultInfo target, so listing
+        # it here makes its files build but does **not** embed them — an
+        # `ios_application` dep only contributes to the *link*. Embedding a
+        # precompiled framework needs `AppleFrameworkImportInfo`, whose
+        # constructor rules_apple bans outside its own import rules, so no rule
+        # here can synthesize it, and the macro cannot generate one
+        # `apple_dynamic_framework_import` per asset because the assets are rule
+        # outputs, invisible at macro-expansion time. Until that is resolved,
+        # `dynamic_loading_bundle` native assets are embedded by the caller:
+        #
+        #     apple_dynamic_framework_import(
+        #         name = "my_asset_bundle",
+        #         framework_imports = [":my_native_asset"],
+        #         bundle_only = True,
+        #     )
+        #     flutter_ios_app(..., extra_deps = [":my_asset_bundle"])
+        #
+        # See e2e/ios_example. macOS has no such gap — `macos_application`
+        # exposes `additional_contents`, which places files directly.
         deps = [
             "__%s_runner" % name,
             "__%s_app_bundle" % name,
             "__%s_native_libs" % name,
-        ],
+        ] + extra_deps,
         tags = tags,
         **kwargs
     )

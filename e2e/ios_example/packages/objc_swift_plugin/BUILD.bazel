@@ -1,0 +1,18 @@
+load("@rules_flutter//flutter:ios.bzl", "flutter_apple_plugin_library")
+
+# Direction A on iOS: the ObjC half imports `<module>-Swift.h`. The shape of
+# flutter_secure_storage, which is where this surfaced.
+#
+# No build_test here — the iOS spoke is constrained to `@platforms//os:ios`, so
+# a host-configuration build_test would be skipped as incompatible rather than
+# run. Coverage comes from //:app_custom_runner, whose ios_application
+# transition supplies the iOS platform and whose link step forces the `.m`
+# through the compiler.
+flutter_apple_plugin_library(
+    name = "objc_swift_plugin_apple_ios",
+    srcs = glob(["ios/Classes/**"]),
+    module_name = "objc_swift_plugin",
+    objc_imports_swift_header = True,
+    platform = "ios",
+    visibility = ["//:__pkg__"],
+)

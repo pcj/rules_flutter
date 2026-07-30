@@ -211,6 +211,7 @@ def flutter_macos_app(
         additional_contents = {},
         entitlements = None,
         resources = [],
+        extra_deps = [],
         **kwargs):
     """Builds a Flutter macOS .app bundle from a flutter_application target.
 
@@ -241,6 +242,38 @@ def flutter_macos_app(
             override, or a `select()` literal to control per-config
             selection yourself.
         resources: Extra resources (merged with MainMenu.xib).
+        extra_deps: Additional link dependencies appended to the internally
+            managed `macos_application` deps (the runner swift_library).
+            The macro owns `deps` outright — it cannot be passed through
+            `**kwargs` — so this is the supported seam for getting your
+            own libraries into the app's link.
+
+            The motivating case is a Rust/C **FFI static archive**. Dart
+            resolves FFI symbols with `dlsym` at runtime, so nothing in
+            Swift/ObjC references them and the linker drops the whole
+            archive from the binary; the app then fails at startup with
+            `Failed to lookup symbol '...'`. Wrap the archive in a
+            `cc_library(alwayslink = True)` — the rules_apple-native
+            spelling of a podspec's `-force_load` — and pass it here:
+
+                cc_library(
+                    name = "my_ffi_force_load",
+                    srcs = ["//native/mylib:libmylib.a"],
+                    alwayslink = True,
+                    linkopts = ["-framework", "SystemConfiguration"],
+                )
+
+                flutter_macos_app(
+                    name = "my_app_macos",
+                    application = ":my_app",
+                    bundle_id = "com.example.myapp",
+                    extra_deps = [":my_ffi_force_load"],
+                )
+
+            Verify with `nm -gU` over the built binary that the expected
+            symbols are present; an `sh_test` over the release bundle is
+            worth it, since `-dead_strip` / binary stripping differences
+            can otherwise turn this into a Release-only runtime failure.
         **kwargs: Passed through to macos_application.
     """
     display_name = app_name or name
@@ -429,7 +462,7 @@ def flutter_macos_app(
         resources = ["__%s_menu_xib" % name] + resources,
         additional_contents = flutter_contents,
         entitlements = entitlements,
-        deps = ["__%s_runner" % name],
+        deps = ["__%s_runner" % name] + extra_deps,
         tags = tags,
         **kwargs
     )

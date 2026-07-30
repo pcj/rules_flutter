@@ -11,6 +11,7 @@ def _flutter_toolchain_impl(ctx):
         dart = ctx.file.dart,
         dartaotruntime = ctx.file.dartaotruntime,
         gen_snapshot = ctx.file.gen_snapshot,
+        gen_snapshot_profile = ctx.file.gen_snapshot_profile,
         flutter_tester = ctx.file.flutter_tester,
         frontend_server = ctx.file.frontend_server,
         platform_kernel_dill = ctx.file.platform_kernel_dill,
@@ -74,6 +75,18 @@ flutter_toolchain = rule(
         "gen_snapshot": attr.label(
             doc = "The `gen_snapshot` AOT compiler binary.",
             mandatory = True,
+            allow_single_file = True,
+        ),
+        "gen_snapshot_profile": attr.label(
+            doc = "The profile-mode `gen_snapshot`. Flutter ships a distinct " +
+                  "gen_snapshot per build mode and the VM mode is baked into " +
+                  "the binary, not selectable by a flag — a release " +
+                  "gen_snapshot always emits a *product* snapshot. Loading a " +
+                  "product snapshot into the profile engine aborts during " +
+                  "engine startup (SIGABRT, 'scene update failed'), with a " +
+                  "clean build and a well-formed bundle. Optional: platforms " +
+                  "that publish no separate profile compiler leave it unset " +
+                  "and `profile = True` falls back to `gen_snapshot`.",
             allow_single_file = True,
         ),
         "flutter_tester": attr.label(

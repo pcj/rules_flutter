@@ -95,6 +95,10 @@ void _printUsage(ArgParser parser) {
   stdout.writeln('  --devtools      Launch DevTools (default: on)');
   stdout.writeln('  --no-devtools   Disable DevTools auto-launch');
   stdout.writeln('  --machine       Enable machine-readable JSON protocol for IDE');
+  stdout.writeln('  --app-env       KEY=VALUE on the launched app process, read via');
+  stdout.writeln('                  Platform.environment (repeatable). Launch-time, not a');
+  stdout.writeln('                  build input like --dart-define. macos/linux/windows/');
+  stdout.writeln('                  ios-simulator/ios only.');
   stdout.writeln();
   stdout.writeln('Keyboard shortcuts (during run/attach):');
   stdout.writeln('  r    Hot reload');

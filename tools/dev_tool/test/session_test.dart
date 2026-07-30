@@ -165,7 +165,8 @@ class _TrackingDevice extends Device {
   String get name => _name;
 
   @override
-  Future<AppInstance> launch(String appPath) =>
+  Future<AppInstance> launch(String appPath,
+          {Map<String, String> appEnv = const {}}) =>
       throw UnsupportedError('Not used in this test');
 
   @override

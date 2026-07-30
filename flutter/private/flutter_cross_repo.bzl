@@ -43,6 +43,14 @@ def _flutter_cross_compilation_repo_impl(repository_ctx):
         target_os = platform_to_os(target_platform),
         target_arch = platform_to_arch(target_platform),
         gen_snapshot_label = gen_snapshot_label,
+        # Only emitted when the caller supplies one — the attribute is optional
+        # on flutter_toolchain, and platforms without a separate profile
+        # compiler must not get an empty label.
+        gen_snapshot_profile_attr = (
+            '\n    gen_snapshot_profile = "{}",'.format(
+                repository_ctx.attr.gen_snapshot_profile_label,
+            ) if repository_ctx.attr.gen_snapshot_profile_label else ""
+        ),
         exe_suffix = exe_suffix,
     )
 
@@ -61,7 +69,7 @@ flutter_toolchain(
     dartaotruntime = "@{host_repo_name}//:dart-sdk/bin/{dartaotruntime_bin}",
     engine_revision = "{engine_revision}",
     frontend_server = "@{host_repo_name}//:host-tools/frontend_server_aot.dart.snapshot",
-    gen_snapshot = "{gen_snapshot_label}",
+    gen_snapshot = "{gen_snapshot_label}",{gen_snapshot_profile_attr}
     icu_data = "@{host_repo_name}//:host-tools/icudtl.dat",
     const_finder = "@{host_repo_name}//:font-subset-tools/const_finder.dart.snapshot",
     font_subset = "@{host_repo_name}//:font-subset-tools/font-subset{exe_suffix}",
@@ -89,6 +97,13 @@ flutter_cross_compilation_repo = repository_rule(
         "target_platform": attr.string(mandatory = True),
         "host_repo_name": attr.string(mandatory = True, doc = "Name of the host platform's engine artifacts repo."),
         "gen_snapshot_sha256": attr.string(doc = "SHA-256 of the gen_snapshot archive."),
+        "gen_snapshot_profile_label": attr.string(
+            doc = "Explicit label for the profile-mode gen_snapshot (e.g. the iOS " +
+                  "profile engine repo's gen_snapshot_arm64). Flutter bakes the VM " +
+                  "mode into the binary, so a release gen_snapshot emits a product " +
+                  "snapshot that the profile engine refuses to load. Leave unset on " +
+                  "platforms with no separate profile compiler.",
+        ),
         "gen_snapshot_label": attr.string(
             doc = "Explicit label for gen_snapshot binary from another repo (e.g. iOS engine repo). " +
                   "When set, no gen_snapshot is downloaded.",

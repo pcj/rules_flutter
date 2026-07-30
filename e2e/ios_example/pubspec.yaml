@@ -5,3 +5,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Two SwiftPM sibling targets (Sources/camera_avfoundation +
+  # Sources/camera_avfoundation_objc). See //:camera_sibling_targets_test.
+  camera_avfoundation: 0.9.23+2

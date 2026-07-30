@@ -8,7 +8,7 @@ platforms (ELF .so).
 """
 
 load("@rules_dart//dart:utils.bzl", "COPY_TO_DIRECTORY_TOOLCHAINS")
-load("//flutter/private:common.bzl", "FLUTTER_APPLICATION_ATTRS", "PLATFORM_CONSTRAINT_ATTRS", "flutter_compile_kernel")
+load("//flutter/private:common.bzl", "FLUTTER_APPLICATION_ATTRS", "PLATFORM_CONSTRAINT_ATTRS", "flutter_compile_kernel", "flutter_target_is_aot")
 load("//flutter/private:flutter_aot_compile.bzl", "flutter_aot_elf_action", "flutter_aot_macho_action")
 
 def _flutter_aot_target_impl(ctx):
@@ -16,7 +16,11 @@ def _flutter_aot_target_impl(ctx):
     flutter_sdk_info = flutter_toolchain.flutter_sdk_info
 
     bazel_mode = ctx.var["COMPILATION_MODE"]
-    is_debug = bazel_mode == "dbg"
+
+    # `profile = True` is AOT even under `-c dbg` — this rule has a `profile`
+    # attr, so deriving the split from COMPILATION_MODE alone silently returned
+    # a JIT kernel from a rule whose entire purpose is the AOT snapshot.
+    is_debug = not flutter_target_is_aot(ctx)
 
     # Step 1: Kernel compilation.
     kernel_dill = flutter_compile_kernel(ctx, flutter_sdk_info, aot = not is_debug).kernel_dill

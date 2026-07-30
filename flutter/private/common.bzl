@@ -107,6 +107,35 @@ def collect_assets(deps, direct_assets):
         return list(direct_assets) + depset(transitive = transitive_depsets).to_list()
     return list(direct_assets)
 
+def flutter_target_is_aot(ctx):
+    """Whether this target produces an AOT snapshot rather than a JIT kernel.
+
+    The single source of truth for the debug/AOT split. `profile = True` is AOT
+    *regardless of `-c`*, which is the part that keeps getting missed: two
+    call sites deriving it independently from `COMPILATION_MODE` have twice now
+    disagreed, and the failure mode is a kernel compiled without `--aot --tfa`
+    handed to gen_snapshot, which aborts deep in the VM with
+
+        dispatch_table_generator.cc: error: Missing table selector metadata!
+        Probably gen_kernel was run in non-AOT mode or without TFA.
+
+    `-c dbg` with `profile = True` is not a corner case: an E2E lab builds
+    everything `-c dbg`, and profile is the only mode usable for automation on
+    a physical iOS device — debug needs the VM to JIT, which iOS 14+ permits
+    only under an attached debugger, and release trips apps' own `kReleaseMode`
+    automation guards.
+
+    Args:
+        ctx: Rule context. Reads `COMPILATION_MODE` and the optional `profile`
+            attr, so it is safe to call from rules that do not define `profile`.
+
+    Returns:
+        True when the target should be compiled AOT.
+    """
+    if hasattr(ctx.attr, "profile") and ctx.attr.profile:
+        return True
+    return ctx.var["COMPILATION_MODE"] != "dbg"
+
 def flutter_compile_kernel(ctx, flutter_sdk_info, aot = None, platform_dill = None, target_platform = None, frontend_server_target = "flutter", native_assets_manifest = None):
     """Run the shared kernel compilation step.
 
@@ -191,12 +220,17 @@ def flutter_compile_kernel(ctx, flutter_sdk_info, aot = None, platform_dill = No
     # Determine compilation mode from Bazel config.
     bazel_mode = ctx.var["COMPILATION_MODE"]
     if platform_dill == None:
+        # Keyed on `-c`, deliberately *not* on `aot`: flutter_tools picks the
+        # product platform dill for release only
+        # (`mode == BuildMode.release ? 'flutter_patched_sdk_product' :
+        # 'flutter_patched_sdk'` in artifacts.dart), so a profile build uses the
+        # same platform dill a debug build does even though it is AOT.
         if bazel_mode == "dbg":
             platform_dill = flutter_sdk_info.platform_kernel_dill
         else:
             platform_dill = flutter_sdk_info.platform_kernel_dill_product
     if aot == None:
-        aot = bazel_mode != "dbg"
+        aot = flutter_target_is_aot(ctx)
 
     # AI-agent service-extension injection: in debug builds (non-AOT), if the
     # rule carries an `_agent_extensions_src` attr, stage the agent source next

@@ -16,6 +16,20 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>ios_example</string>
+	<!-- Regression coverage: an app that declares the local-network keys for its
+	     own reasons. These used to collide with rules_flutter's supplementary
+	     Dart VM service plist ("found key NSLocalNetworkUsageDescription in two
+	     plists with different values") with no way for the app to opt out.
+	     NSLocalNetworkUsageDescription is a user-facing App Store string, so the
+	     app's wording has to win; _dartVmService._tcp has to be unioned into the
+	     app's own NSBonjourServices rather than replacing it.
+	     Asserted by //:vm_service_plist_merge_test. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ios-example-peer._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>ios_example syncs directly with peers on your local network.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

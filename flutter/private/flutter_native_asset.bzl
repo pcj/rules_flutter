@@ -27,6 +27,108 @@ of Native Assets today.
 
 load("@rules_cc//cc/common:cc_shared_library_info.bzl", "CcSharedLibraryInfo")
 load("//flutter:providers.bzl", "FlutterInfo", "FlutterNativeAssetInfo")
+load("//flutter/private:constants.bzl", "IOS_MINIMUM_OS_VERSION", "MACOS_MINIMUM_OS_VERSION")
+load("//flutter/private:flutter_native_assets.bzl", "APPLE_TARGET_OSES", "apple_native_asset_framework_name")
+
+# Matches flutter_tools' `createInfoPlist`
+# (isolated/native_assets/macos/native_assets_host.dart). The bundle
+# identifier substitution mirrors its `replaceAll('_', '-')`, since an
+# identifier may not contain underscores.
+_FRAMEWORK_INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>CFBundleDevelopmentRegion</key>
+\t<string>en</string>
+\t<key>CFBundleExecutable</key>
+\t<string>{name}</string>
+\t<key>CFBundleIdentifier</key>
+\t<string>{bundle_id}</string>
+\t<key>CFBundleInfoDictionaryVersion</key>
+\t<string>6.0</string>
+\t<key>CFBundleName</key>
+\t<string>{name}</string>
+\t<key>CFBundlePackageType</key>
+\t<string>FMWK</string>
+\t<key>CFBundleShortVersionString</key>
+\t<string>1.0</string>
+\t<key>CFBundleSignature</key>
+\t<string>????</string>
+\t<key>CFBundleVersion</key>
+\t<string>1.0</string>
+\t<key>MinimumOSVersion</key>
+\t<string>{minimum_os_version}</string>
+</dict>
+</plist>
+"""
+
+# App Store Connect rejects an embedded framework whose Info.plist has no
+# MinimumOSVersion, and nothing in the build catches it — the bundle is
+# well-formed, installs and runs; only `altool --validate-app` objects:
+#
+#   Invalid MinimumOSVersion. Apps that only support 64-bit devices must
+#   specify a deployment target of 8.0 or later. MinimumOSVersion in
+#   'Whispurr.app/Frameworks/objective_c.framework' is ''.
+#
+# The value only has to be a floor the embedding app satisfies, so the
+# ruleset's per-platform minimum is the right default: a framework declaring
+# support for older systems than the app is fine, the reverse is not.
+_MINIMUM_OS_BY_TARGET_OS = {
+    "ios": IOS_MINIMUM_OS_VERSION,
+    "macos": MACOS_MINIMUM_OS_VERSION,
+}
+
+def _package_apple_framework(ctx, cc_dylib, bundle_filename):
+    """Wrap `cc_dylib` in a `<Name>.framework`, the way flutter_tools does.
+
+    A bundled code asset on Apple is not a loose dylib. flutter_tools'
+    `copyNativeCodeAssets{IOS,MacOS}` build a framework per asset, set the
+    install name to `@rpath/<Name>.framework/<Name>`, and write an
+    `Info.plist`; the manifest then records `<Name>.framework/<Name>`, which
+    is what the engine hands to `dlopen`. The framework form matters at
+    runtime: dyld resolves a relative *framework* path against the app
+    bundle, whereas a bare `foo.dylib` only ever hits the system library
+    fallback paths.
+
+    Emitted flat (binary and `Info.plist` directly under `<Name>.framework/`)
+    on both platforms. flutter_tools builds the versioned layout on macOS —
+    that is the convention for a shipped macOS app, and matching it here
+    needs symlink outputs, so it is deliberately left as follow-up work.
+
+    Returns:
+        `(depset[File], framework_name)`.
+    """
+    framework_name = apple_native_asset_framework_name(bundle_filename)
+    if not framework_name:
+        fail("flutter_native_asset: bundle_filename %r has no usable framework name." % bundle_filename)
+
+    framework_binary = ctx.actions.declare_file(
+        "%s.framework/%s" % (framework_name, framework_name),
+    )
+    install_name = "@rpath/%s.framework/%s" % (framework_name, framework_name)
+    ctx.actions.run_shell(
+        command = 'cp "$1" "$2" && chmod +w "$2" && xcrun install_name_tool -id "$3" "$2"',
+        arguments = [cc_dylib.path, framework_binary.path, install_name],
+        inputs = [cc_dylib],
+        outputs = [framework_binary],
+        mnemonic = "FlutterNativeAssetFramework",
+        progress_message = "Packaging %s into %s.framework" % (bundle_filename, framework_name),
+    )
+
+    info_plist = ctx.actions.declare_file("%s.framework/Info.plist" % framework_name)
+    ctx.actions.write(
+        info_plist,
+        _FRAMEWORK_INFO_PLIST.format(
+            name = framework_name,
+            bundle_id = ("io.flutter.flutter.native_assets.%s" % framework_name).replace("_", "-"),
+            minimum_os_version = _MINIMUM_OS_BY_TARGET_OS.get(
+                ctx.attr.target_os,
+                IOS_MINIMUM_OS_VERSION,
+            ),
+        ),
+    )
+
+    return depset([framework_binary, info_plist]), framework_name
 
 _VALID_LINK_MODES = (
     "dynamic_loading_bundle",
@@ -100,25 +202,27 @@ def _flutter_native_asset_impl(ctx):
         if ctx.attr.system_uri:
             fail("flutter_native_asset: `system_uri` is only valid with link_mode = \"dynamic_loading_system\".")
         cc_dylib = _extract_dynamic_library(ctx.attr.library)
-
-        # Re-declare the dylib in this rule's output namespace at
-        # `<bundle_filename>`. rules_apple's `additional_contents`
-        # machinery uses the file's package-relative path inside the
-        # destination directory — `Contents/Frameworks/<bundle_filename>`
-        # is what we want — and a raw cc_shared_library output's short_path
-        # lives under `_solib_<arch>/...` which trips
-        # `bundle_paths.owner_relative_path`.
-        #
-        # If the underlying cc_shared_library uses the same filename for
-        # its `shared_lib_name`, this declare_file collides; the overlay
-        # is responsible for naming `cc_shared_library(shared_lib_name)`
-        # to something other than the bundle filename. The error from
-        # Bazel ("file is generated by these conflicting actions") is the
-        # signal to rename.
-        dylib = ctx.actions.declare_file(ctx.attr.bundle_filename)
-        ctx.actions.symlink(output = dylib, target_file = cc_dylib)
-        files_depset = depset([dylib])
         bundle_filename = ctx.attr.bundle_filename
+
+        if ctx.attr.target_os in APPLE_TARGET_OSES:
+            files_depset, _ = _package_apple_framework(ctx, cc_dylib, bundle_filename)
+        else:
+            # Re-declare the dylib in this rule's output namespace at
+            # `<bundle_filename>`. The platform bundling machinery uses the
+            # file's package-relative path inside the destination directory,
+            # and a raw cc_shared_library output's short_path lives under
+            # `_solib_<arch>/...` which trips
+            # `bundle_paths.owner_relative_path`.
+            #
+            # If the underlying cc_shared_library uses the same filename for
+            # its `shared_lib_name`, this declare_file collides; the overlay
+            # is responsible for naming `cc_shared_library(shared_lib_name)`
+            # to something other than the bundle filename. The error from
+            # Bazel ("file is generated by these conflicting actions") is the
+            # signal to rename.
+            dylib = ctx.actions.declare_file(bundle_filename)
+            ctx.actions.symlink(output = dylib, target_file = cc_dylib)
+            files_depset = depset([dylib])
     elif link_mode == "dynamic_loading_system":
         if not ctx.attr.system_uri:
             fail("flutter_native_asset: link_mode = \"dynamic_loading_system\" requires `system_uri = \"<uri>\"`.")

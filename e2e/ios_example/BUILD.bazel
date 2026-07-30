@@ -1,12 +1,16 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_apple//apple:apple.bzl", "apple_dynamic_framework_import")
 load("@rules_apple//apple:ios.bzl", "ios_application")
 load("@rules_apple//apple:versioning.bzl", "apple_bundle_version")
-load("@rules_flutter//flutter:defs.bzl", "flutter_application")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
+load("@rules_flutter//flutter:defs.bzl", "flutter_application", "flutter_plugin")
+load("@rules_flutter//flutter:native_assets.bzl", "flutter_native_asset")
 load(
     "@rules_flutter//flutter:ios.bzl",
     "IOS_DEFAULT_LAUNCH_STORYBOARD",
     "IOS_DEFAULT_MAIN_STORYBOARD",
-    "IOS_MINIMUM_OS_VERSION",
+    "flutter_apple_plugins_aggregator",
     "flutter_ios_app",
     "flutter_ios_engine",
     "flutter_ios_framework_gen",
@@ -19,6 +23,67 @@ load("@rules_swift//swift:swift.bzl", "swift_library")
 
 exports_files(["pubspec.lock"])
 
+# camera_avfoundation's Package.swift declares `.iOS("13.0")` and its sources
+# use APIs guarded on it (builtInUltraWideCamera and friends), so this example
+# raises the deployment target above rules_flutter's IOS_MINIMUM_OS_VERSION
+# default rather than pinning plugins to it.
+_MIN_OS_VERSION = "13.0"
+
+# =============================================================================
+# Native Assets (`dynamic_loading_bundle`)
+#
+# On Apple the asset is bundled as a framework, not a loose dylib — the engine
+# `dlopen`s the manifest path verbatim and dyld only resolves a relative
+# *framework* path against the app bundle. flutter_native_asset does the
+# packaging; getting the result into `Frameworks/` is the caller's job on iOS,
+# because rules_apple's only public bundling seam for a precompiled framework
+# is apple_dynamic_framework_import and its AppleFrameworkImportInfo has a
+# banned init, so no rules_flutter rule can synthesize it. Hence the explicit
+# import target + extra_deps below.
+# =============================================================================
+
+cc_library(
+    name = "asset_add_cc",
+    srcs = ["native/asset_add.c"],
+)
+
+cc_shared_library(
+    name = "_asset_add_dylib",
+    # Distinct from bundle_filename: flutter_native_asset declares its outputs
+    # in the same package, and matching names collide.
+    shared_lib_name = "_asset_add_internal.dylib",
+    user_link_flags = ["-Wl,-install_name,@rpath/asset_add.dylib"],
+    deps = [":asset_add_cc"],
+)
+
+flutter_native_asset(
+    name = "asset_add_ios",
+    asset_id = "package:ios_example/asset_add.dylib",
+    bundle_filename = "asset_add.dylib",
+    library = ":_asset_add_dylib",
+    link_mode = "dynamic_loading_bundle",
+    target_os = "ios",
+)
+
+# flutter_application(deps) is typed on DartInfo, so the asset reaches the app
+# through a flutter_plugin the way a pub package's generated spoke does.
+flutter_plugin(
+    name = "asset_add_glue",
+    package_name = "ios_example_asset_add",
+    srcs = [],
+    native_assets = [":asset_add_ios"],
+    platforms = [],
+)
+
+apple_dynamic_framework_import(
+    name = "asset_add_ios_bundle",
+    # bundle_only: the app never links against it — Dart `dlopen`s it at
+    # runtime — but it still has to be embedded and signed.
+    bundle_only = True,
+    framework_imports = [":asset_add_ios"],
+    tags = ["manual"],
+)
+
 # =============================================================================
 # Shared: Flutter application (Dart compilation)
 # =============================================================================
@@ -27,9 +92,20 @@ flutter_application(
     name = "app_flutter",
     package_name = "ios_example",
     main = "lib/main.dart",
-    min_os_version = IOS_MINIMUM_OS_VERSION,
+    min_os_version = _MIN_OS_VERSION,
     visibility = ["//device:__pkg__"],
     deps = [
+        # A real pub plugin whose SwiftPM package declares *two* targets:
+        # Sources/camera_avfoundation (24 Swift files) and
+        # Sources/camera_avfoundation_objc (the pigeon ObjC defining every
+        # FCP* type), folded back into a single pod by the podspec. Only the
+        # first was globbed, so the Swift half failed with ~230
+        # "cannot find type 'FCP*' in scope". Depending on it here runs the
+        # whole chain — detection, both sibling targets' sources, the
+        # include/<pkg> header path, and the ObjC-visible-to-Swift shim —
+        # through the app's link.
+        ":asset_add_glue",
+        "@deps//:camera_avfoundation",
         "@deps//:flutter",
         "@rules_flutter//flutter:material_icons",
     ],
@@ -41,9 +117,14 @@ flutter_application(
 
 DEVICE_VISIBILITY = ["//device:__pkg__"]
 
+# Must match flutter_ios_app's own minimum_os_version: flutter_ios_framework
+# declares its outputs at the package-relative path `App.framework/App`, so this
+# target and the one flutter_ios_app creates internally share output paths and
+# are only tolerated by Bazel while their actions are byte-identical.
 flutter_ios_framework_gen(
     name = "app_framework",
     application = ":app_flutter",
+    minimum_os_version = _MIN_OS_VERSION,
     visibility = DEVICE_VISIBILITY,
 )
 
@@ -85,6 +166,9 @@ flutter_ios_app(
     name = "app",
     application = ":app_flutter",
     bundle_id = "com.rulesflutter.ios.example",
+    # The only seam for embedding a precompiled framework into the app.
+    extra_deps = [":asset_add_ios_bundle"],
+    minimum_os_version = _MIN_OS_VERSION,
 )
 
 # =============================================================================
@@ -103,6 +187,10 @@ flutter_ios_info_plist_gen(
 
 flutter_ios_runner_lib_gen(
     name = "bazel_runner_lib",
+    # Passing `application` is what builds the internal
+    # flutter_apple_plugins_aggregator, so the generated registrant's
+    # `import camera_avfoundation` resolves.
+    application = ":app_flutter",
     engine = ":app_engine",
     module_name = "BazelRunner",
     registrant = ":app_registrant",
@@ -115,7 +203,7 @@ ios_application(
     families = ["iphone"],
     infoplists = [":bazel_runner_info_plist"],
     launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD,
-    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    minimum_os_version = _MIN_OS_VERSION,
     tags = ["manual"],
     version = ":app_version",
     deps = [
@@ -139,6 +227,16 @@ flutter_ios_info_plist_gen(
     module_name = "CustomRunner",
 )
 
+# Approach 3 wires the plugin aggregator by hand — this is what
+# flutter_ios_runner_lib_gen does internally when given `application`, and
+# without it the generated registrant cannot `import` any pub plugin's module.
+flutter_apple_plugins_aggregator(
+    name = "custom_runner_plugins",
+    application = ":app_flutter",
+    platform = "ios",
+    tags = ["manual"],
+)
+
 swift_library(
     name = "custom_runner_lib",
     srcs = [
@@ -149,7 +247,20 @@ swift_library(
     data = [IOS_DEFAULT_MAIN_STORYBOARD],
     module_name = "CustomRunner",
     tags = ["manual"],
-    deps = [":app_engine"],
+    deps = [
+        ":app_engine",
+        ":custom_runner_plugins",
+        # Plugin spokes linked in here (rather than build_test'd in their own
+        # packages) because an iOS spoke is constrained to @platforms//os:ios —
+        # only an ios_application's transition puts it in a buildable
+        # configuration, and only the link step forces its `.m` files through
+        # the compiler.
+        #
+        #   objc_plugin       — ObjC using `@import Flutter;`
+        #   objc_swift_plugin — ObjC importing `<module>-Swift.h`
+        "//packages/objc_plugin:objc_plugin_apple_ios",
+        "//packages/objc_swift_plugin:objc_swift_plugin_apple_ios",
+    ],
 )
 
 ios_application(
@@ -158,7 +269,7 @@ ios_application(
     families = ["iphone"],
     infoplists = [":custom_runner_info_plist"],
     launch_storyboard = IOS_DEFAULT_LAUNCH_STORYBOARD,
-    minimum_os_version = IOS_MINIMUM_OS_VERSION,
+    minimum_os_version = _MIN_OS_VERSION,
     tags = ["manual"],
     version = ":app_version",
     deps = [
@@ -175,6 +286,74 @@ build_test(
     name = "ios_app_build_test",
     target_compatible_with = ["@platforms//os:macos"],
     targets = [":app"],
+)
+
+# ios/Runner/Info.plist declares NSLocalNetworkUsageDescription and
+# NSBonjourServices itself. Building :app at all is half the regression test —
+# the old supplementary-plist approach failed in rules_apple's plisttool. This
+# asserts the merge semantics on top: the app's user-facing description
+# survives, and _dartVmService._tcp is added *alongside* the app's own service
+# type instead of replacing the array.
+#
+# Reaches into flutter_ios_app's internal plist target because that is the only
+# handle on the merged plist; the app bundle itself is a signed .ipa.
+genrule(
+    name = "vm_service_plist_merge_check",
+    srcs = ["__app_vm_service_plist"],
+    outs = ["vm_service_plist_merge_check.txt"],
+    cmd = """
+set -e
+plist="$(location __app_vm_service_plist)"
+services=$$(/usr/libexec/PlistBuddy -c "Print :NSBonjourServices" "$$plist")
+description=$$(/usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$$plist")
+echo "$$services" | grep -qF "_dartVmService._tcp" || {
+  echo "FAIL: _dartVmService._tcp not added; got: $$services" >&2; exit 1; }
+echo "$$services" | grep -qF "_ios-example-peer._tcp" || {
+  echo "FAIL: app's own Bonjour service was dropped; got: $$services" >&2; exit 1; }
+case "$$description" in
+  "ios_example syncs directly with peers on your local network.") ;;
+  *) echo "FAIL: app's usage description was overwritten: $$description" >&2; exit 1 ;;
+esac
+echo "ok" > $@
+""",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+build_test(
+    name = "vm_service_plist_merge_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":vm_service_plist_merge_check"],
+)
+
+# A `dynamic_loading_bundle` native asset has to reach `Frameworks/` in the
+# exact layout the --native-assets manifest records, or the app dies at startup
+# with "Failed to load dynamic library". Nothing but an assembled bundle proves
+# that, which is why the loose-dylib bug shipped.
+genrule(
+    name = "native_asset_bundling_check",
+    srcs = ["app.ipa"],
+    outs = ["native_asset_bundling_check.txt"],
+    # Only the bundle layout is asserted here. The manifest entry that has to
+    # agree with it is written in the *untransitioned* configuration, where a
+    # target_os = "ios" asset is correctly filtered out, so it is not reachable
+    # from this genrule; //:verify_macos_bundle_test covers that agreement on
+    # the macOS side of the same code path.
+    cmd = """
+set -e
+listing=$$(unzip -Z1 "$(location app.ipa)")
+echo "$$listing" | grep -qx "Payload/app.app/Frameworks/asset_add.framework/asset_add" || {
+  echo "FAIL: native asset framework binary missing from the .ipa" >&2; exit 1; }
+echo "$$listing" | grep -qx "Payload/app.app/Frameworks/asset_add.framework/Info.plist" || {
+  echo "FAIL: native asset framework Info.plist missing from the .ipa" >&2; exit 1; }
+echo "ok" > $@
+""",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+build_test(
+    name = "native_asset_bundling_test",
+    target_compatible_with = ["@platforms//os:macos"],
+    targets = [":native_asset_bundling_check"],
 )
 
 build_test(
